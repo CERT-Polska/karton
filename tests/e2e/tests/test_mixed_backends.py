@@ -20,6 +20,7 @@ from shared import wait_for_event, wait_for_result
 from karton.core import Producer, Task
 from karton.core.backend import KartonBackendProtocol
 from karton.core.resource import LocalResource
+from karton.core.task import root_uid_from_task_uid
 
 CONSUMER_BACKENDS = ["sync", "async", "gateway-sync", "gateway-async"]
 PRODUCER_BACKENDS = ["direct", "gateway"]
@@ -51,6 +52,9 @@ def test_simple_task(
 
     result = wait_for_result(gateway_verifier)
     assert result.get_payload("original_uid") is not None
+    # Result task is a routed fork of a consumer-spawned task:
+    # orig_uid must point at a task from the same tree (root_uid)
+    assert root_uid_from_task_uid(result.orig_uid) == result.root_uid
 
 
 @pytest.mark.parametrize("mixed_producer", PRODUCER_BACKENDS, indirect=True)

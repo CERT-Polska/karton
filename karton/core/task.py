@@ -304,6 +304,7 @@ class Task:
         """
         self.parent_uid = parent.uid
         self.root_uid = parent.root_uid
+        self.uid = f"{{{self.root_uid}}}:{self.task_uid}"
         self._parent_token = parent._token
 
     def merge_persistent_payload(self, other_task: "Task") -> None:

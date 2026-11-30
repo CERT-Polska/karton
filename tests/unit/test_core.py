@@ -3,6 +3,7 @@ import unittest
 from unittest.mock import mock_open, patch
 
 from karton.core import Config, Task
+from karton.core.task import root_uid_from_task_uid
 
 MOCK_CONFIG = """
 [s3]
@@ -55,6 +56,44 @@ class TestTask(unittest.TestCase):
         self.assertTrue(task.matches_filters([{"A": "a", "B": "b"}]))
         self.assertFalse(task.matches_filters([{"Z": "a"}]))
         self.assertFalse(task.matches_filters([{"A": "a", "Z": "a"}]))
+
+    def test_set_task_parent_reroots_uid(self):
+        # Task uid embeds the root uid ({root_uid}:{task_uid}) since 5.4.0.
+        # A task is usually constructed with a fresh root uid before being
+        # bound to its parent by send_task(): uid must follow the new root.
+        unrouted = Task(headers={"type": "sample", "kind": "raw"})
+        parent = unrouted.fork_task()  # routed task, as consumed by a service
+
+        child = Task(headers={"type": "sample", "kind": "runnable"})
+        child_task_uid = child.task_uid
+
+        child.set_task_parent(parent)
+
+        self.assertEqual(child.parent_uid, parent.uid)
+        self.assertEqual(child.root_uid, parent.root_uid)
+        # uid stays embedded-root-consistent with root_uid
+        self.assertEqual(root_uid_from_task_uid(child.uid), child.root_uid)
+        # task-unique part is preserved, not regenerated
+        self.assertEqual(child.task_uid, child_task_uid)
+        # re-parenting is idempotent
+        child.set_task_parent(parent)
+        self.assertEqual(child.task_uid, child_task_uid)
+
+    def test_fork_of_reparented_task_keeps_orig_uid_in_tree(self):
+        # Regression test: routed fork of a consumer-spawned task had
+        # orig_uid pointing at a task from a foreign task tree
+        unrouted = Task(headers={"type": "sample", "kind": "raw"})
+        parent = unrouted.fork_task()
+
+        child = Task(headers={"type": "sample", "kind": "runnable"})
+        child.set_task_parent(parent)  # what send_task() does
+        routed_child = child.fork_task()  # what karton-system route_task() does
+
+        self.assertEqual(routed_child.root_uid, child.root_uid)
+        self.assertEqual(routed_child.orig_uid, child.uid)
+        self.assertEqual(
+            root_uid_from_task_uid(routed_child.orig_uid), routed_child.root_uid
+        )
 
 
 class TestTaskLargeNumber(unittest.TestCase):
@@ -162,3 +201,35 @@ class TestProducerEgressFilters(unittest.TestCase):
         producer = self._make_producer(Producer)
         producer.send_task(Task(headers={"anything": "goes"}))
         self.assertEqual(len(producer.backend.produced_tasks), 1)
+
+
+class TestSendTaskUIDConsistency(unittest.TestCase):
+    def _make_producer(self):
+        from karton.core import Producer
+        from karton.core.test import BackendMock, ConfigMock
+
+        return Producer(
+            identity="karton.test-producer", config=ConfigMock(), backend=BackendMock()
+        )
+
+    def test_send_task_gives_child_task_parent_root_in_uid(self):
+        # send_task must re-root the uid of tasks spawned while processing
+        # a consumed task (set_task_parent), so the uid of the produced task
+        # stays consistent with the root_uid of the task tree it belongs to
+        from karton.core.task import root_uid_from_task_uid
+
+        producer = self._make_producer()
+        unrouted = Task(headers={"type": "sample", "kind": "raw"})
+        consumed = unrouted.fork_task()
+        consumed.headers["receiver"] = "karton.test-producer"
+
+        producer.current_task = consumed
+        try:
+            producer.send_task(Task(headers={"type": "sample", "kind": "runnable"}))
+        finally:
+            producer.current_task = None
+
+        (produced,) = producer.backend.produced_tasks
+        self.assertEqual(produced.parent_uid, consumed.uid)
+        self.assertEqual(produced.root_uid, consumed.root_uid)
+        self.assertEqual(root_uid_from_task_uid(produced.uid), consumed.root_uid)
