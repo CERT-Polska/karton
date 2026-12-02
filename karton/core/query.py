@@ -1,6 +1,7 @@
 import fnmatch
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
+from typing import Any
 
 # Source code adopted from https://github.com/kapouille/mongoquery
 # Original licenced under "The Unlicense" license.
@@ -11,18 +12,114 @@ class QueryError(Exception):
 
 
 class _Undefined:
+    """Singleton class for undefined value"""
     pass
 
 
-def is_non_string_sequence(entry):
-    """Returns True if entry is a Python sequence iterable, and not a string"""
-    return isinstance(entry, Sequence) and not isinstance(entry, str)
+_UNDEFINED = _Undefined()
+
+
+def _value_eq(condition: Any, entry: Any, _type_coercion: bool) -> bool:
+    """
+    Checks if values are equal. When type coercion is turned on
+    and condition is string-typed, entry is converted to string.
+    """
+    if entry is _UNDEFINED:
+        return False
+    try:
+        if _type_coercion and type(condition) is str and type(entry) is not str:
+            return str(entry) == condition
+        return entry == condition
+    except TypeError:
+        return False
+
+
+def _get_from_path(entry, path: list[str]):
+    """
+    Resolves value from provided object path. If path doesn't
+    exist, returns _UNDEFINED.
+    """
+    try:
+        for key in path:
+            if isinstance(entry, list) and key.isdigit():
+                return entry[int(key)]
+            return entry[key]
+    except (IndexError, KeyError, ValueError, TypeError):
+        return _UNDEFINED
+
+
+def _resolve_bson_type(bson_type: int | str) -> type | tuple[type, ...]:
+    bson_type_mapping: dict[int, type] = {
+        1: float,
+        2: str,
+        3: Mapping,
+        4: Sequence,
+        5: bytearray,
+        7: str,  # object id (uuid)
+        8: bool,
+        9: str,  # date (UTC datetime)
+        10: type(None),
+        11: re.Pattern,  # regex,
+        13: str,  # Javascript
+        15: str,  # JavaScript (with scope)
+        16: int,  # 32-bit integer
+        17: int,  # Timestamp
+        18: int,  # 64-bit integer
+    }
+    bson_alias: dict[str, int] = {
+        "double": 1,
+        "string": 2,
+        "object": 3,
+        "array": 4,
+        "binData": 5,
+        "objectId": 7,
+        "bool": 8,
+        "date": 9,
+        "null": 10,
+        "regex": 11,
+        "javascript": 13,
+        "javascriptWithScope": 15,
+        "int": 16,
+        "timestamp": 17,
+        "long": 18,
+    }
+
+    if bson_type == "number":
+        return int, float
+
+    # resolves bson alias, or keeps original condition value
+    if isinstance(bson_type, str) and bson_type in bson_alias:
+        bson_type = bson_alias[bson_type]
+
+    if bson_type not in bson_type_mapping:
+        raise QueryError(f"$type has been used with unknown type {bson_type}")
+
+    return bson_type_mapping[bson_type]
+
+
+type QueryOperatorMethod = Callable[["Query", Any, Any], bool]
+_query_operators: dict[str, QueryOperatorMethod] = {}
 
 
 class Query:
     """The Query class is used to match an object against a MongoDB-like query"""
 
-    def __init__(self, definition, _type_coercion=False):
+    @staticmethod
+    def operator(
+        operator_key: str,
+    ) -> Callable[[QueryOperatorMethod], QueryOperatorMethod]:
+        if not operator_key.startswith("$"):
+            raise ValueError(f"{operator_key} doesn't start with $")
+
+        def op_wrapper(method: QueryOperatorMethod) -> QueryOperatorMethod:
+            _query_operators[operator_key] = method
+            return method
+
+        return op_wrapper
+
+    def __init__(
+        self, definition: dict[str, Any], _type_coercion: bool = False
+    ) -> None:
         """
         If _type_coercion is enabled: header values are coerced to string
         when condition is also a string. It's implemented for compatibility
@@ -32,238 +129,147 @@ class Query:
         self._definition = definition
         self._type_coercion = _type_coercion
 
-    def match(self, entry):
-        """Matches the entry object against the query specified on instanciation"""
+    def validate(self):
+        """
+        Validates the query object by making a match against empty dictionary.
+
+        Condition is always traversed and validated first, so any match should
+        bubble up possible definition errors. In that case, QueryError is returned.
+        """
+        return self.match({})
+
+    def match(self, entry: dict[str, Any]) -> bool:
+        """Matches the entry object against the query specified on instantiation"""
         return self._match(self._definition, entry)
 
-    def _match(self, condition, entry):
-        if isinstance(condition, Mapping):
-            return all(
-                self._process_condition(sub_operator, sub_condition, entry)
-                for sub_operator, sub_condition in condition.items()
-            )
-        if is_non_string_sequence(entry):
-            return condition in entry
-        return self._eq(condition, entry)
+    def _match(self, condition: Any, entry: Any) -> bool:
+        if not isinstance(condition, dict):
+            return _value_eq(entry, condition, self._type_coercion)
 
-    def _extract(self, entry, path):
-        if not path:
-            return entry
-        if entry is None:
-            return entry
-        if is_non_string_sequence(entry):
-            try:
-                index = int(path[0])
-                return self._extract(entry[index], path[1:])
-            except ValueError:
-                return [self._extract(item, path) for item in entry]
-        elif isinstance(entry, Mapping) and path[0] in entry:
-            return self._extract(entry[path[0]], path[1:])
-        else:
-            return _Undefined()
+        for selector, subcondition in condition.items():
+            if not isinstance(selector, str):
+                raise QueryError(f"{selector} filter key is not a string")
 
-    def _path_exists(self, operator, condition, entry):
-        keys_list = list(operator.split("."))
-        for i, k in enumerate(keys_list):
-            if isinstance(entry, Sequence) and not k.isdigit():
-                for elem in entry:
-                    operator = ".".join(keys_list[i:])
-                    if self._path_exists(operator, condition, elem) == condition:
-                        return condition
-                return not condition
-            elif isinstance(entry, Sequence):
-                k = int(k)
-            try:
-                entry = entry[k]
-            except (TypeError, IndexError, KeyError):
-                return not condition
-        return condition
-
-    def _process_condition(self, operator, condition, entry):
-        if isinstance(condition, Mapping) and "$exists" in condition:
-            if isinstance(operator, str) and operator.find(".") != -1:
-                return self._path_exists(operator, condition["$exists"], entry)
-            elif condition["$exists"] != (operator in entry):
-                return False
-            elif tuple(condition.keys()) == ("$exists",):
-                return True
-        if isinstance(operator, str):
-            if operator.startswith("$"):
-                try:
-                    return getattr(self, "_" + operator[1:])(condition, entry)
-                except AttributeError:
-                    raise QueryError(f"{operator} operator isn't supported")
+            if selector.startswith("$"):
+                if selector not in _query_operators:
+                    raise QueryError(f"{selector} operator isn't supported")
+                if not _query_operators[selector](self, subcondition, entry):
+                    return False
             else:
-                try:
-                    extracted_data = self._extract(entry, operator.split("."))
-                except IndexError:
-                    extracted_data = _Undefined()
-        else:
-            if operator not in entry:
-                return False
-            extracted_data = entry[operator]
-        return self._match(condition, extracted_data)
-
-    @staticmethod
-    def _not_implemented(*_):
-        raise NotImplementedError
-
-    @staticmethod
-    def _noop(*_):
+                value = _get_from_path(entry, selector.split("."))
+                if not self._match(subcondition, value):
+                    return False
         return True
 
-    def _eq(self, condition, entry):
-        try:
-            if (
-                self._type_coercion
-                and type(condition) is str
-                and type(entry) is not str
-            ):
-                return str(entry) == condition
-            return entry == condition
-        except TypeError:
-            return False
+    @operator("$eq")
+    def _eq(self, condition: Any, entry: Any) -> bool:
+        return _value_eq(condition, entry, self._type_coercion)
 
-    @staticmethod
-    def _gt(condition, entry):
+    @operator("$gt")
+    def _gt(self, condition: Any, entry: Any) -> bool:
         try:
             return entry > condition
         except TypeError:
             return False
 
-    @staticmethod
-    def _gte(condition, entry):
+    @operator("$gte")
+    def _gte(self, condition: Any, entry: Any) -> bool:
         try:
             return entry >= condition
         except TypeError:
             return False
 
-    @staticmethod
-    def _in(condition, entry):
-        if is_non_string_sequence(condition):
-            for elem in condition:
-                if (
-                    is_non_string_sequence(entry)
-                    and elem in entry
-                    or not is_non_string_sequence(entry)
-                    and elem == entry
-                ):
-                    return True
-            return False
-        else:
-            raise TypeError("condition must be a list")
+    @operator("$in")
+    def _in(self, condition: Any, entry: Any) -> bool:
+        if not isinstance(condition, list):
+            raise QueryError("$in condition must be a list")
 
-    @staticmethod
-    def _lt(condition, entry):
+        for elem in condition:
+            if isinstance(entry, list):
+                return elem in entry
+            else:
+                return elem == entry
+        return False
+
+    @operator("$lt")
+    def _lt(self, condition: Any, entry: Any) -> bool:
         try:
             return entry < condition
         except TypeError:
             return False
 
-    @staticmethod
-    def _lte(condition, entry):
+    @operator("$lte")
+    def _lte(self, condition: Any, entry: Any) -> bool:
         try:
             return entry <= condition
         except TypeError:
             return False
 
-    def _ne(self, condition, entry):
+    @operator("$ne")
+    def _ne(self, condition: Any, entry: Any) -> bool:
         return not self._eq(condition, entry)
 
-    def _nin(self, condition, entry):
+    @operator("$nin")
+    def _nin(self, condition: Any, entry: Any) -> bool:
         return not self._in(condition, entry)
 
-    def _and(self, condition, entry):
-        if isinstance(condition, Sequence):
-            return all(self._match(sub_condition, entry) for sub_condition in condition)
-        raise QueryError(f"$and has been attributed incorrect argument {condition}")
+    @operator("$and")
+    def _and(self, condition: Any, entry: Any) -> bool:
+        if not isinstance(condition, list):
+            raise QueryError("$and condition must be a list")
 
-    def _nor(self, condition, entry):
-        if isinstance(condition, Sequence):
-            return all(
-                not self._match(sub_condition, entry) for sub_condition in condition
-            )
-        raise QueryError(f"$nor has been attributed incorrect argument {condition}")
+        return all(self._match(sub_condition, entry) for sub_condition in condition)
 
-    def _not(self, condition, entry):
+    @operator("$nor")
+    def _nor(self, condition: Any, entry: Any) -> bool:
+        if not isinstance(condition, list):
+            raise QueryError("$nor condition must be a list")
+        return all(not self._match(sub_condition, entry) for sub_condition in condition)
+
+    @operator("$not")
+    def _not(self, condition: Any, entry: Any) -> bool:
         return not self._match(condition, entry)
 
-    def _or(self, condition, entry):
-        if isinstance(condition, Sequence):
-            return any(self._match(sub_condition, entry) for sub_condition in condition)
-        raise QueryError(f"$or has been attributed incorrect argument {condition}")
+    @operator("$or")
+    def _or(self, condition: Any, entry: Any) -> bool:
+        if not isinstance(condition, list):
+            raise QueryError("$or condition must be a list")
+        return any(self._match(sub_condition, entry) for sub_condition in condition)
 
-    @staticmethod
-    def _type(condition, entry):
-        bson_type: dict[int, type] = {
-            1: float,
-            2: str,
-            3: Mapping,
-            4: Sequence,
-            5: bytearray,
-            7: str,  # object id (uuid)
-            8: bool,
-            9: str,  # date (UTC datetime)
-            10: type(None),
-            11: re.Pattern,  # regex,
-            13: str,  # Javascript
-            15: str,  # JavaScript (with scope)
-            16: int,  # 32-bit integer
-            17: int,  # Timestamp
-            18: int,  # 64-bit integer
-        }
-        bson_alias = {
-            "double": 1,
-            "string": 2,
-            "object": 3,
-            "array": 4,
-            "binData": 5,
-            "objectId": 7,
-            "bool": 8,
-            "date": 9,
-            "null": 10,
-            "regex": 11,
-            "javascript": 13,
-            "javascriptWithScope": 15,
-            "int": 16,
-            "timestamp": 17,
-            "long": 18,
-        }
+    @operator("$exists")
+    def _exists(self, condition: Any, entry: Any) -> bool:
+        if not isinstance(condition, bool):
+            raise QueryError("$exists condition must be a bool")
+        return condition is (entry is not _UNDEFINED)
 
-        if condition == "number":
-            return any(
-                isinstance(entry, bson_type[bson_alias[alias]])
-                for alias in ["double", "int", "long"]
-            )
+    @operator("$type")
+    def _type(self, condition: Any, entry: Any) -> bool:
+        return isinstance(entry, _resolve_bson_type(condition))
 
-        # resolves bson alias, or keeps original condition value
-        condition = bson_alias.get(condition, condition)
-
-        if condition not in bson_type:
-            raise QueryError(f"$type has been used with unknown type {condition}")
-
-        return isinstance(entry, bson_type[condition])
-
-    _exists = _noop
-
-    @staticmethod
-    def _mod(condition, entry):
+    @operator("$mod")
+    def _mod(self, condition: Any, entry: Any) -> bool:
+        if (
+            not isinstance(condition, list)
+            or len(condition) != 2
+            or any(not isinstance(el, int) for el in condition)
+        ):
+            raise QueryError("$mod condition must be a list of two ints")
+        if condition[0] == 0:
+            raise QueryError("$mod divisor can't be zero")
+        if not isinstance(entry, int):
+            return False
         return entry % condition[0] == condition[1]
 
-    @staticmethod
-    def _regex(condition, entry):
-        if not isinstance(entry, str):
-            return False
-        # If the caller has supplied a compiled regex, assume options are already
-        # included.
-        if isinstance(condition, re.Pattern):
-            return bool(re.search(condition, entry))
+    @operator("$regex")
+    def _regex(self, condition: Any, entry: Any) -> bool:
+        if not isinstance(condition, str):
+            raise QueryError("$regex condition must be a string")
 
         try:
-            regex = re.match(r"\A/(.+)/([imsx]{,4})\Z", condition, flags=re.DOTALL)
+            regex = re.fullmatch(r"/(.+)/([imsx]{,4})", condition, flags=re.DOTALL)
         except TypeError:
             raise QueryError(
-                f"{condition} is not a regular expression and should be a string"
+                f"$regex condition '{condition}' is not a regular expression"
             )
 
         flags = 0
@@ -275,45 +281,40 @@ class Query:
         else:
             exp = condition
 
+        if not isinstance(entry, str):
+            return False
+
         try:
             match = re.search(exp, entry, flags=flags)
         except Exception as error:
             raise QueryError(f"{condition} failed to execute with error {error!r}")
         return bool(match)
 
-    _options = _text = _where = _not_implemented
-
-    def _all(self, condition, entry):
+    @operator("$all")
+    def _all(self, condition: Any, entry: Any) -> bool:
+        if not isinstance(condition, list):
+            raise QueryError("$all condition must be a list")
         return all(self._match(item, entry) for item in condition)
 
-    def _elemMatch(self, condition, entry):
-        if not isinstance(entry, Sequence):
+    @operator("$elemMatch")
+    def _elem_match(self, condition: Any, entry: Any) -> bool:
+        if not isinstance(entry, list):
             return False
-        return any(
-            all(
-                self._process_condition(sub_operator, sub_condition, element)
-                for sub_operator, sub_condition in condition.items()
-            )
-            for element in entry
-        )
+        return any(self._match(condition, element) for element in entry)
 
-    @staticmethod
-    def _size(condition, entry):
+    @operator("$size")
+    def _size(self, condition: Any, entry: Any) -> bool:
         if not isinstance(condition, int):
-            raise QueryError(
-                f"$size has been attributed incorrect argument {condition}"
-            )
+            raise QueryError(f"$size condition '{condition}' is not an integer")
+        if not isinstance(entry, list):
+            return False
+        return len(entry) == condition
 
-        if is_non_string_sequence(entry):
-            return len(entry) == condition
-
-        return False
-
-    def __repr__(self):
+    def __repr__(self) -> str:
         return f"<Query({self._definition})>"
 
 
-def toregex(wildcard):
+def toregex(wildcard: str) -> str | dict[str, str]:
     if not isinstance(wildcard, str):
         raise QueryError(f"Unexpected value in the regex conversion: {wildcard}")
     # If is not neessary, but we avoid unnecessary regular expressions.
@@ -322,7 +323,7 @@ def toregex(wildcard):
     return wildcard
 
 
-def convert(filters):
+def convert(filters: list[dict[str, Any]]) -> Query:
     """Convert filters to the mongo query syntax.
     A special care is taken to handle old-style negative filters correctly
     """
@@ -337,6 +338,8 @@ def convert(filters):
     # To get equivalent behaviour with mongo syntax, you should use:
     # [{"platform": {"$not": {"$or": ["win32", "linux"]}}}]
     regular_filter, negative_filter = [], []
+    if not isinstance(filters, list):
+        raise QueryError("Filters must be a list")
     for rule in filters:
         positive_checks, negative_checks = [], []
         for key, value in rule.items():
