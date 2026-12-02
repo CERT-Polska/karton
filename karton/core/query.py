@@ -143,6 +143,11 @@ class Query:
 
     def _match(self, condition: Any, entry: Any) -> bool:
         if not isinstance(condition, dict):
+            if isinstance(entry, list):
+                return any(
+                    _value_eq(condition, element, self._type_coercion)
+                    for element in entry
+                )
             return _value_eq(condition, entry, self._type_coercion)
 
         for selector, subcondition in condition.items():
@@ -185,9 +190,10 @@ class Query:
 
         for elem in condition:
             if isinstance(entry, list):
-                return elem in entry
-            else:
-                return elem == entry
+                if elem in entry:
+                    return True
+            elif elem == entry:
+                return True
         return False
 
     @operator("$lt")
