@@ -143,7 +143,7 @@ class Query:
 
     def _match(self, condition: Any, entry: Any) -> bool:
         if not isinstance(condition, dict):
-            return _value_eq(entry, condition, self._type_coercion)
+            return _value_eq(condition, entry, self._type_coercion)
 
         for selector, subcondition in condition.items():
             if not isinstance(selector, str):
