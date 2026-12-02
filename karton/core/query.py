@@ -13,7 +13,6 @@ class QueryError(Exception):
 
 class _Undefined:
     """Singleton class for undefined value"""
-    pass
 
 
 _UNDEFINED = _Undefined()
