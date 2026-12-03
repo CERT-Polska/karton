@@ -293,7 +293,16 @@ class AsyncGatewayClient:
         self,
         request: RequestType,
         expected_response: type[ResponseT],
+        force_retry: bool = False,
     ) -> ResponseT:
+        """
+        :param request: Request to sent
+        :param expected_response: Expected response type
+        :param force_retry: |
+            Force retry the request, even if it was already sent and we're
+            waiting for the response. Set to True if crash is more serious
+            than just forgetting about it.
+        """
         retry_state = RetryState(
             max_retries=self.retries,
             base_timeout=self.retry_base_timeout,
@@ -321,7 +330,13 @@ class AsyncGatewayClient:
                         # because request could be (partially)
                         # processed by gateway. The best we can do
                         # is to fail operation with an exception
-                        raise
+                        if not force_retry:
+                            raise
+                        else:
+                            logger.warning(
+                                "Force retrying request '%s' due to disconnection",
+                                request.request,
+                            )
                     retry_state.next_try()
                     if retry_state.last_try():
                         raise
@@ -447,11 +462,13 @@ class SyncGatewayClient:
         self,
         request: RequestType,
         expected_response: type[ResponseT],
+        force_retry: bool = False,
     ) -> ResponseT:
         return run_async(
             self._async_client.make_request(
                 request,
                 expected_response,
+                force_retry,
             )
         )
 
