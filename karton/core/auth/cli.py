@@ -14,6 +14,7 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from pydantic import ValidationError
 
+from karton.core import query
 from karton.core.asyncio.base import KartonAsyncBase
 from karton.core.auth.models import (
     AllowedOperation,
@@ -73,17 +74,16 @@ def get_claims_from_karton_class(
     claims = AuthClaims(identity=karton_class.identity, allowed_operations=[])
 
     if issubclass(karton_class, (Producer, AsyncProducer)):
-        claims.allowed_operations.append(
-            ProduceTaskOperation(
-                headers=pin_origin(
-                    karton_class.egress_filters,
-                    identity=karton_class.identity,
-                    debug=debug,
-                )
-            )
+        headers = pin_origin(
+            karton_class.egress_filters,
+            identity=karton_class.identity,
+            debug=debug,
         )
+        query.convert(headers)
+        claims.allowed_operations.append(ProduceTaskOperation(headers=headers))
 
     if issubclass(karton_class, (Consumer, AsyncConsumer)):
+        query.convert(karton_class.filters)
         claims.allowed_operations.append(ConsumeTaskOperation())
         claims.allowed_operations.append(
             RegisterBindOperation(
@@ -165,6 +165,10 @@ def parse_filters_args(raw_filters: list[str] | None) -> list[dict[str, Any]]:
             isinstance(variant, dict) for variant in parsed
         ):
             raise ValueError(f"--filters expects a JSON list of objects, got: {raw!r}")
+        try:
+            query.convert(parsed)
+        except query.QueryError as e:
+            raise ValueError(f"Invalid filter in {raw!r} ({e})") from e
         filters.extend(parsed)
     return filters
 
@@ -238,9 +242,15 @@ def parse_register_bind_args(raw_binds: list[str] | None) -> list[AllowedOperati
     operations: list[AllowedOperation] = []
     for raw in raw_binds or []:
         try:
-            operations.append(RegisterBindOperation.model_validate_json(raw))
+            operation = RegisterBindOperation.model_validate_json(raw)
+            query.convert(operation.filters)
         except ValidationError as e:
             raise ValueError(f"--register-bind value is invalid: {raw!r} ({e})") from e
+        except query.QueryError as e:
+            raise ValueError(
+                f"--register-bind filters are invalid: {raw!r} ({e})"
+            ) from e
+        operations.append(operation)
     return operations
 
 
@@ -325,6 +335,19 @@ def cmd_issue(args: argparse.Namespace) -> None:
         )
 
     claims = AuthClaims.model_validate_json(claims_raw)
+    for operation in claims.allowed_operations:
+        if isinstance(operation, RegisterBindOperation):
+            operation_filters = operation.filters
+        elif isinstance(operation, ProduceTaskOperation):
+            operation_filters = operation.headers
+        else:
+            continue
+        try:
+            query.convert(operation_filters)
+        except query.QueryError as e:
+            raise ValueError(
+                f"Invalid filters in {operation.operation} claims: {e}"
+            ) from e
 
     passphrase = read_passphrase(args.passphrase)
     private_key_path = (
