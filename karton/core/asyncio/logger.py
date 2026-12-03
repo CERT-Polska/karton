@@ -5,6 +5,7 @@ asyncio implementation of KartonLogHandler
 import asyncio
 import logging
 import platform
+import warnings
 from typing import Any
 
 from karton.core.logger import LogLineFormatterMixin
@@ -26,7 +27,10 @@ async def async_log_consumer(
         if not item:
             break
         log_line, levelname = item
-        await backend.produce_log(log_line, logger_name=channel, level=levelname)
+        try:
+            await backend.produce_log(log_line, logger_name=channel, level=levelname)
+        except Exception as e:
+            warnings.warn(f"Failed to send log to Karton: {e!r}.")
 
 
 class KartonAsyncLogHandler(logging.Handler, LogLineFormatterMixin):
