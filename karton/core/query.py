@@ -1,6 +1,6 @@
 import fnmatch
 import re
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable
 from typing import Any
 
 # Source code adopted from https://github.com/kapouille/mongoquery
@@ -40,9 +40,13 @@ def _get_from_path(entry, path: list[str]):
     """
     try:
         for key in path:
-            if isinstance(entry, list) and key.isdigit():
-                return entry[int(key)]
-            return entry[key]
+            if isinstance(entry, list):
+                if not key.isdigit():
+                    return _UNDEFINED
+                entry = entry[int(key)]
+            else:
+                entry = entry[key]
+        return entry
     except (IndexError, KeyError, ValueError, TypeError):
         return _UNDEFINED
 
@@ -51,8 +55,8 @@ def _resolve_bson_type(bson_type: int | str) -> type | tuple[type, ...]:
     bson_type_mapping: dict[int, type] = {
         1: float,
         2: str,
-        3: Mapping,
-        4: Sequence,
+        3: dict,
+        4: list,
         5: bytearray,
         7: str,  # object id (uuid)
         8: bool,
@@ -82,6 +86,10 @@ def _resolve_bson_type(bson_type: int | str) -> type | tuple[type, ...]:
         "timestamp": 17,
         "long": 18,
     }
+
+    if not isinstance(bson_type, (int, str)) or isinstance(bson_type, bool):
+        # bool passes isinstance(int), but is never a valid BSON type code
+        raise QueryError(f"$type has been used with unknown type {bson_type!r}")
 
     if bson_type == "number":
         return int, float
@@ -286,14 +294,15 @@ class Query:
         else:
             exp = condition
 
+        try:
+            compiled = re.compile(exp, flags)
+        except Exception as error:
+            raise QueryError(f"{condition} failed to compile with error {error!r}")
+
         if not isinstance(entry, str):
             return False
 
-        try:
-            match = re.search(exp, entry, flags=flags)
-        except Exception as error:
-            raise QueryError(f"{condition} failed to execute with error {error!r}")
-        return bool(match)
+        return bool(compiled.search(entry))
 
     @operator("$all")
     def _all(self, condition: Any, entry: Any) -> bool:
@@ -346,6 +355,8 @@ def convert(filters: list[dict[str, Any]]) -> Query:
     if not isinstance(filters, list):
         raise QueryError("Filters must be a list")
     for rule in filters:
+        if not isinstance(rule, dict):
+            raise QueryError("Filter must be a dict")
         positive_checks, negative_checks = [], []
         for key, value in rule.items():
             if isinstance(value, str):
