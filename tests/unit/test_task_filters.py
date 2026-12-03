@@ -515,3 +515,140 @@ class TestTaskFilters(unittest.TestCase):
             }
         )
         self.assertTrue(task_sample.matches_filters(filters))
+
+    def test_document_condition_distributes_over_list(self):
+        # Old-style binds relied on document conditions matching list
+        # headers element-wise (auto-distribute). Restored behaviour.
+        filters = [
+            {
+                "type": "sample",
+                "aux": {"kind": "installer"},
+            },
+        ]
+
+        task_matching_elem = Task(
+            headers={"type": "sample", "aux": [{"kind": "installer"}, {"x": 1}]},
+        )
+        self.assertTrue(task_matching_elem.matches_filters(filters))
+
+        task_no_match = Task(
+            headers={"type": "sample", "aux": [{"x": 1}]},
+        )
+        self.assertFalse(task_no_match.matches_filters(filters))
+
+        task_empty_list = Task(headers={"type": "sample", "aux": []})
+        self.assertFalse(task_empty_list.matches_filters(filters))
+
+        task_plain_dict = Task(
+            headers={"type": "sample", "aux": {"kind": "installer"}},
+        )
+        self.assertTrue(task_plain_dict.matches_filters(filters))
+
+    def test_document_condition_keys_spread_across_elements(self):
+        # Old-karton quirk kept for compatibility: each key of a document
+        # condition may be satisfied by a DIFFERENT element of the list.
+        # (MongoDB would require a single element to match the whole
+        # sub-document - use $elemMatch for that.)
+        filters = [{"aux": {"kind": "installer", "arch": "x86"}}]
+
+        task_spread = Task(
+            headers={"aux": [{"kind": "installer"}, {"arch": "x86"}]},
+        )
+        self.assertTrue(task_spread.matches_filters(filters))
+
+        task_same_elem = Task(
+            headers={"aux": [{"kind": "installer", "arch": "x86"}]},
+        )
+        self.assertTrue(task_same_elem.matches_filters(filters))
+
+        task_one_key_missing = Task(
+            headers={"aux": [{"kind": "installer"}, {"other": "x"}]},
+        )
+        self.assertFalse(task_one_key_missing.matches_filters(filters))
+
+    def test_operators_are_not_distributed_over_list(self):
+        # Operator conditions are matched in place (against the whole list),
+        # never element-wise: that's what $elemMatch is for.
+        filters = [{"aux": {"$gt": 0}}]
+
+        # List itself is not > 0, even though elements are
+        task_gt = Task(headers={"aux": [1, 2]})
+        self.assertFalse(task_gt.matches_filters(filters))
+
+        # $elemMatch is the explicit way to match elements
+        filters = [{"aux": {"$elemMatch": {"$gt": 0}}}]
+        self.assertTrue(task_gt.matches_filters(filters))
+
+    def test_dotted_path_over_list_elements(self):
+        # Dotted paths traverse into list elements (MongoDB-style)
+        filters = [{"aux.kind": "installer"}]
+
+        task_match = Task(headers={"aux": [{"kind": "installer"}, {"x": 1}]})
+        self.assertTrue(task_match.matches_filters(filters))
+
+        task_no_match = Task(headers={"aux": [{"x": 1}]})
+        self.assertFalse(task_no_match.matches_filters(filters))
+
+        # Numeric segments index the list itself
+        filters_indexed = [{"aux.0.kind": "installer"}]
+        self.assertTrue(task_match.matches_filters(filters_indexed))
+
+        filters_wrong_index = [{"aux.1.kind": "installer"}]
+        self.assertFalse(task_match.matches_filters(filters_wrong_index))
+
+        # $exists works through dotted paths over lists as well
+        filters_exists = [{"aux.kind": {"$exists": True}}]
+        self.assertTrue(task_match.matches_filters(filters_exists))
+        self.assertFalse(task_no_match.matches_filters(filters_exists))
+
+        # Plain nested dicts still work
+        task_nested = Task(headers={"aux": {"kind": "installer"}})
+        self.assertTrue(task_nested.matches_filters(filters))
+
+    def test_dotted_path_exists_on_missing(self):
+        # Regression: {"a.b": {"$exists": True}} used to return True for
+        # {"a": {"c": 1}} because only "a" was resolved
+        filters = [{"a.b": {"$exists": True}}]
+
+        task_absent = Task(headers={"a": {"c": 1}})
+        self.assertFalse(task_absent.matches_filters(filters))
+
+        task_present = Task(headers={"a": {"b": 1}})
+        self.assertTrue(task_present.matches_filters(filters))
+
+        task_no_a = Task(headers={"x": 1})
+        self.assertFalse(task_no_a.matches_filters(filters))
+
+    def test_document_condition_operators_match_elements(self):
+        # Operator subconditions inside a document condition are evaluated
+        # per element (element-wise), not against the extracted values list.
+        # Note: this intentionally diverges from pre-6.0 karton, where such
+        # conditions leaked into list-vs-scalar comparison quirks or were
+        # broken outright ($exists was a no-op returning None).
+        filters = [{"aux": {"depth": {"$gt": 0}}}]
+
+        task_some = Task(headers={"aux": [{"depth": -1}, {"depth": 5}]})
+        self.assertTrue(task_some.matches_filters(filters))
+
+        task_none = Task(headers={"aux": [{"depth": -1}, {"depth": -5}]})
+        self.assertFalse(task_none.matches_filters(filters))
+
+        filters_ne = [{"aux": {"kind": {"$ne": "installer"}}}]
+        task_all_match_ne = Task(headers={"aux": [{"kind": "script"}]})
+        self.assertTrue(task_all_match_ne.matches_filters(filters_ne))
+
+        task_none_match_ne = Task(headers={"aux": [{"kind": "installer"}]})
+        self.assertFalse(task_none_match_ne.matches_filters(filters_ne))
+
+    def test_document_condition_exists_over_elements(self):
+        # $exists inside distributed document conditions is evaluated
+        # against each element separately
+        filters = [{"aux": {"kind": {"$exists": False}}}]
+
+        # Some elements lack the key -> matches
+        task_mixed = Task(headers={"aux": [{"kind": "installer"}, {"x": 1}]})
+        self.assertTrue(task_mixed.matches_filters(filters))
+
+        # All elements have the key -> no match
+        task_all_have = Task(headers={"aux": [{"kind": "a"}, {"kind": "b"}]})
+        self.assertFalse(task_all_have.matches_filters(filters))

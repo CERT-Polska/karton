@@ -39,11 +39,20 @@ def _get_from_path(entry, path: list[str]):
     exist, returns _UNDEFINED.
     """
     try:
-        for key in path:
+        for index, key in enumerate(path):
             if isinstance(entry, list):
-                if not key.isdigit():
-                    return _UNDEFINED
-                entry = entry[int(key)]
+                if key.isdigit():
+                    entry = entry[int(key)]
+                else:
+                    # Non-digit key on a list: traverse into each element,
+                    # like MongoDB dotted paths (e.g. "a.b" over a: [{"b": 1}]).
+                    values = [
+                        _get_from_path(element, path[index:]) for element in entry
+                    ]
+                    # Path exists if at least one element resolves it
+                    if all(value is _UNDEFINED for value in values):
+                        return _UNDEFINED
+                    return values
             else:
                 entry = entry[key]
         return entry
@@ -157,6 +166,25 @@ class Query:
                     for element in entry
                 )
             return _value_eq(condition, entry, self._type_coercion)
+
+        # Document conditions are matched against each element of a list
+        # value, per key: each key may be satisfied by a different element
+        # (old-style auto-distribute behaviour, kept for compatibility
+        # with binds written for the pre-6.0 query engine).
+        # Operator conditions like {"$gt": 1} are matched in place, not
+        # distributed. Non-string keys are handled by the loop below.
+        if (
+            isinstance(entry, list)
+            and condition
+            and not any(
+                not isinstance(selector, str) or selector.startswith("$")
+                for selector in condition
+            )
+        ):
+            return all(
+                any(self._match({selector: subcondition}, element) for element in entry)
+                for selector, subcondition in condition.items()
+            )
 
         for selector, subcondition in condition.items():
             if not isinstance(selector, str):
