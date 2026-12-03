@@ -386,6 +386,11 @@ class KartonGatewayBackend(KartonGatewayBackendBase, KartonBackendProtocol):
                     )
                 ),
                 expected_response=TaskResponse,
+                # If task was popped from queue but not delivered:
+                # gateway is crashing it with proper error. In the future,
+                # we may invent some more transactional way of popping tasks
+                # (e.g. Redis Streams)
+                force_retry=True,
             )
         except OperationTimeoutError:
             return None
