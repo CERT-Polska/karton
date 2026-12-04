@@ -13,7 +13,12 @@ from karton.core.auth.models import (
     RegisterBindOperation,
 )
 from karton.core.exceptions import BindExpiredError as KartonBindExpiredError
-from karton.core.task import Task, TaskPriority, TaskState, root_uid_from_task_uid
+from karton.core.task import (
+    Task,
+    TaskState,
+    root_uid_from_task_uid,
+    serialize_resources,
+)
 from karton.gateway.errors import BadRequestError, UnauthorizedError
 
 from .backend import gateway_backend
@@ -360,16 +365,17 @@ async def handle_get_task_request(
             audience=session.identity,
             scope=TaskTokenScope.consumed_task,
         )
-        task_data = task.to_dict()
+        serialized_payload = serialize_resources(task.payload)
+        serialized_payload_persistent = serialize_resources(task.payload_persistent)
         incoming_task = IncomingTask(
-            uid=task_data["uid"],
-            parent_uid=task_data["parent_uid"],
-            orig_uid=task_data["orig_uid"],
-            headers=task_data["headers"],
-            payload=task_data["payload"],
-            headers_persistent=task_data["headers_persistent"],
-            payload_persistent=task_data["payload_persistent"],
-            priority=TaskPriority(task_data["priority"]),
+            uid=task.uid,
+            parent_uid=task.parent_uid,
+            orig_uid=task.orig_uid,
+            headers=task.headers,
+            payload=serialized_payload,
+            headers_persistent=task.headers_persistent,
+            payload_persistent=serialized_payload_persistent,
+            priority=task.priority,
         )
         task_response_message = TaskResponseMessage(
             task=incoming_task,

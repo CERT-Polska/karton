@@ -19,6 +19,7 @@ from .resource import ResourceBase, ResourceData
 from .utils import recursive_iter, recursive_iter_with_keys, recursive_map
 
 current_task: ContextVar[Optional["Task"]] = ContextVar("current_task")
+HEADERS_PERSISTENT_COMPAT_KEY = "__headers_persistent"
 
 
 def get_current_task() -> Optional["Task"]:
@@ -61,6 +62,20 @@ def map_resource_data(obj: Any, mapper: Callable[[ResourceData], ResourceBase]) 
         ),
         obj,
     )
+
+
+def serialize_resources(obj: Any) -> Any:
+    """
+    Serializes ResourceBase objects from payload bag into __karton_resource__ entries
+    """
+    if type(obj) is dict:
+        return {k: serialize_resources(v) for k, v in obj.items()}
+    elif type(obj) is list or type(obj) is tuple:
+        return [serialize_resources(v) for v in obj]
+    elif isinstance(obj, ResourceBase):
+        return {"__karton_resource__": obj.to_dict()}
+    else:
+        return obj
 
 
 class TaskData(TypedDict):
@@ -341,25 +356,15 @@ class Task:
 
         :meta private:
         """
-
-        def serialize_resources(obj):
-            if type(obj) is dict:
-                return {k: serialize_resources(v) for k, v in obj.items()}
-            elif type(obj) is list or type(obj) is tuple:
-                return [serialize_resources(v) for v in obj]
-            elif isinstance(obj, ResourceBase):
-                return {"__karton_resource__": obj.to_dict()}
-            else:
-                return obj
-
         headers_persistent = self.headers_persistent
+        payload = serialize_resources(self.payload)
         payload_persistent = {
-            **self.payload_persistent,
+            **serialize_resources(self.payload_persistent),
             # Compatibility with Karton <5.2.0
             # Consumers <5.2.0 are not merging headers_persistent
             # from previous task, so we need to hide it there to
             # let karton-system fix it for us during deserialization
-            "__headers_persistent": headers_persistent,
+            HEADERS_PERSISTENT_COMPAT_KEY: headers_persistent,
         }
 
         return {
@@ -370,8 +375,8 @@ class Task:
             "status": self.status.value,
             "priority": self.priority.value,
             "last_update": self.last_update,
-            "payload": serialize_resources(self.payload),
-            "payload_persistent": serialize_resources(payload_persistent),
+            "payload": payload,
+            "payload_persistent": payload_persistent,
             "headers": self.headers,
             "headers_persistent": headers_persistent,
             "error": self.error,
@@ -459,12 +464,24 @@ class Task:
 
         :meta private:
         """
-        # Compatibility with Karton <5.2.0
-        headers_persistent_fallback = data["payload_persistent"].get(
-            "__headers_persistent", None
-        )
-        headers_persistent = data.get("headers_persistent", headers_persistent_fallback)
         payload, payload_persistent = data["payload"], data["payload_persistent"]
+        # Compatibility with Karton <5.2.0
+        # headers_persistent may be carried by part of payload_persistent
+        # In that case, treat it as a fallback when headers_persistent key
+        # is missing and then remove it from payload_persistent
+        if HEADERS_PERSISTENT_COMPAT_KEY in payload_persistent:
+            headers_persistent_fallback = payload_persistent[
+                HEADERS_PERSISTENT_COMPAT_KEY
+            ]
+            payload_persistent = {
+                key: value
+                for key, value in payload_persistent.items()
+                if key != HEADERS_PERSISTENT_COMPAT_KEY
+            }
+        else:
+            headers_persistent_fallback = None
+        headers_persistent = data.get("headers_persistent", headers_persistent_fallback)
+
         if resource_unserializer is not None:
             payload, payload_persistent = map_resource_data(
                 (payload, payload_persistent), mapper=resource_unserializer
