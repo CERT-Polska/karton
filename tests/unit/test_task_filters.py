@@ -339,6 +339,15 @@ class TestTaskFilters(unittest.TestCase):
         )
         self.assertTrue(task_sample.matches_filters(filters))
 
+    def test_comparison_direction(self):
+        def matches(filters, headers):
+            return Task(headers=headers).matches_filters(filters)
+
+        self.assertTrue(matches([{"h": {"$lt": 3}}], {"h": 2}))
+        self.assertFalse(matches([{"h": {"$lt": 3}}], {"h": 5}))
+        self.assertTrue(matches([{"h": {"$gt": 3}}], {"h": 4}))
+        self.assertFalse(matches([{"h": {"$gt": 3}}], {"h": 2}))
+
     def test_basic_wildcard(self):
         filters = [
             {
@@ -481,6 +490,17 @@ class TestTaskFilters(unittest.TestCase):
         task_sample = Task(headers={"platform": "linux"})
         self.assertFalse(task_sample.matches_filters(filters))
 
+    def test_or_single_member(self):
+        # Regression for the OrOp inversion: a lone matching member
+        # was negated into False, and non-matching entries returned True
+        filters = [{"$or": [{"a": 1}]}]
+
+        task_matching = Task(headers={"a": 1})
+        self.assertTrue(task_matching.matches_filters(filters))
+
+        task_non_matching = Task(headers={"x": 9})
+        self.assertFalse(task_non_matching.matches_filters(filters))
+
     def test_oldstyle_wildcards(self):
         # Old-style wildcards, except negative filters, don't mix
         filters = [{"foo": "ba[!rz]"}]
@@ -517,9 +537,10 @@ class TestTaskFilters(unittest.TestCase):
         )
         self.assertTrue(task_sample.matches_filters(filters))
 
-    def test_document_condition_distributes_over_list(self):
-        # Old-style binds relied on document conditions matching list
-        # headers element-wise (auto-distribute). Restored behaviour.
+    def test_filter_condition_distributes_over_list(self):
+        # Old-style binds relied on filter conditions matching list
+        # headers element-wise (as "any of" rather than "equals").
+        # This is deprecated behavior
         filters = [
             {
                 "type": "sample",
@@ -545,11 +566,11 @@ class TestTaskFilters(unittest.TestCase):
         )
         self.assertTrue(task_plain_dict.matches_filters(filters))
 
-    def test_document_condition_keys_spread_across_elements(self):
-        # Old-karton quirk kept for compatibility: each key of a document
+    def test_filter_condition_keys_spread_across_elements(self):
+        # Old-karton quirk kept for compatibility: each key of a filter
         # condition may be satisfied by a DIFFERENT element of the list.
         # (MongoDB would require a single element to match the whole
-        # sub-document - use $elemMatch for that.)
+        # sub-filter - use $elemMatch for that.)
         filters = [{"aux": {"kind": "installer", "arch": "x86"}}]
 
         task_spread = Task(
@@ -602,6 +623,11 @@ class TestTaskFilters(unittest.TestCase):
         self.assertTrue(task_match.matches_filters(filters_exists))
         self.assertFalse(task_no_match.matches_filters(filters_exists))
 
+        # "installer" doesn't index "elem", so the whole dotted path is
+        # considered missing and {"$exists": False} matches
+        filters_not_exists = [{"aux.kind.elem": {"$exists": False}}]
+        self.assertTrue(task_match.matches_filters(filters_not_exists))
+
         # Plain nested dicts still work
         task_nested = Task(headers={"aux": {"kind": "installer"}})
         self.assertTrue(task_nested.matches_filters(filters))
@@ -620,8 +646,8 @@ class TestTaskFilters(unittest.TestCase):
         task_no_a = Task(headers={"x": 1})
         self.assertFalse(task_no_a.matches_filters(filters))
 
-    def test_document_condition_operators_match_elements(self):
-        # Operator subconditions inside a document condition are evaluated
+    def test_filter_condition_operators_match_elements(self):
+        # Operator subconditions inside a document filter are evaluated
         # per element (element-wise), not against the extracted values list.
         # Note: this intentionally diverges from pre-6.0 karton, where such
         # conditions leaked into list-vs-scalar comparison quirks or were
@@ -641,8 +667,8 @@ class TestTaskFilters(unittest.TestCase):
         task_none_match_ne = Task(headers={"aux": [{"kind": "installer"}]})
         self.assertFalse(task_none_match_ne.matches_filters(filters_ne))
 
-    def test_document_condition_exists_over_elements(self):
-        # $exists inside distributed document conditions is evaluated
+    def test_filter_condition_exists_over_elements(self):
+        # $exists inside distributed filter conditions is evaluated
         # against each element separately
         filters = [{"aux": {"kind": {"$exists": False}}}]
 
@@ -653,6 +679,83 @@ class TestTaskFilters(unittest.TestCase):
         # All elements have the key -> no match
         task_all_have = Task(headers={"aux": [{"kind": "a"}, {"kind": "b"}]})
         self.assertFalse(task_all_have.matches_filters(filters))
+
+
+class TestEgressFilterMatching(unittest.TestCase):
+    """
+    Egress matching is strict: the deprecated distribution of filter
+    conditions over list header values is turned off. This prevents
+    bypassing an egress filter by e.g. sending {"type": ["sample", "config"]}
+    headers against the {"type": "sample"} egress filter, which would
+    effectively route the task also to consumers matching only "config".
+    """
+
+    def test_scalar_condition_not_distributed(self):
+        # The bypass scenario: a list header value must not satisfy
+        # a plain filter condition
+        filters = [{"type": "sample"}]
+        task = Task(headers={"type": ["sample", "config"]})
+
+        self.assertFalse(task.matches_filters(filters, _egress=True))
+        # Consume-side matching still distributes over list elements
+        self.assertTrue(task.matches_filters(filters))
+
+    def test_single_element_list_not_distributed(self):
+        # Even a list containing only the filter value is not equal to it
+        filters = [{"type": "sample"}]
+        task = Task(headers={"type": ["sample"]})
+
+        self.assertFalse(task.matches_filters(filters, _egress=True))
+        self.assertTrue(task.matches_filters(filters))
+
+    def test_empty_list_doesnt_match(self):
+        filters = [{"type": "sample"}]
+        task = Task(headers={"type": []})
+
+        self.assertFalse(task.matches_filters(filters, _egress=True))
+        self.assertFalse(task.matches_filters(filters))
+
+    def test_document_condition_not_distributed(self):
+        filters = [{"aux": {"kind": "installer"}}]
+        task = Task(headers={"aux": [{"kind": "installer"}, {"x": 1}]})
+
+        self.assertFalse(task.matches_filters(filters, _egress=True))
+        self.assertTrue(task.matches_filters(filters))
+
+    def test_dotted_path_not_distributed(self):
+        # Dotted paths don't traverse into list elements
+        filters = [{"aux.kind": "installer"}]
+        task = Task(headers={"aux": [{"kind": "installer"}]})
+
+        self.assertFalse(task.matches_filters(filters, _egress=True))
+        self.assertTrue(task.matches_filters(filters))
+
+    def test_explicit_operators_still_allowed(self):
+        # Plain conditions are not distributed, but intentional list
+        # semantics via explicit operators keep working
+        task = Task(headers={"type": ["sample", "config"], "tags": ["emotet"]})
+
+        filters_in = [{"type": {"$in": ["sample", "config"]}}]
+        self.assertTrue(task.matches_filters(filters_in, _egress=True))
+
+        filters_elemmatch = [{"tags": {"$elemMatch": {"$eq": "emotet"}}}]
+        self.assertTrue(task.matches_filters(filters_elemmatch, _egress=True))
+
+        filters_elemmatch = [{"tags": {"$elemMatch": {"$eq": "nymaim"}}}]
+        self.assertFalse(task.matches_filters(filters_elemmatch, _egress=True))
+
+    def test_plain_headers_not_affected(self):
+        filters = [
+            {"type": "sample", "kind": "raw"},
+            {"type": "sample", "kind": "file", "extension": "txt"},
+        ]
+        task_matching = Task(
+            headers={"type": "sample", "kind": "file", "extension": "txt"}
+        )
+        self.assertTrue(task_matching.matches_filters(filters, _egress=True))
+
+        task_non_matching = Task(headers={"type": "sample", "kind": "processed"})
+        self.assertFalse(task_non_matching.matches_filters(filters, _egress=True))
 
 
 class TestQueryCompileTimeValidation(unittest.TestCase):
@@ -783,28 +886,6 @@ class TestQueryCompileTimeValidation(unittest.TestCase):
         for _ in range(90):
             definition = {"$or": [definition]}
         karton_query.Query(definition)
-
-    def test_comparison_direction(self):
-        # Regression for $lt/$lte operator swap that once compared
-        # with gt/gte logic
-        self.assertTrue(
-            karton_query.Query({"h": {"$lt": 3}}).match({"h": 2}),
-        )
-        self.assertFalse(
-            karton_query.Query({"h": {"$lt": 3}}).match({"h": 5}),
-        )
-        self.assertTrue(
-            karton_query.Query({"h": {"$lte": 3}}).match({"h": 3}),
-        )
-        self.assertFalse(
-            karton_query.Query({"h": {"$lte": 3}}).match({"h": 4}),
-        )
-
-    def test_or_single_member(self):
-        # Regression for the OrOp inversion: a lone matching member
-        # was negated into False, and non-matching entries returned True
-        self.assertTrue(karton_query.Query({"$or": [{"a": 1}]}).match({"a": 1}))
-        self.assertFalse(karton_query.Query({"$or": [{"a": 1}]}).match({"x": 9}))
 
     def test_convert_compiles_and_validates(self):
         # convert() ends with Query construction: bad bind filters are

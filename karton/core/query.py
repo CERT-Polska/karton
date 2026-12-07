@@ -404,15 +404,23 @@ class Query:
     """
 
     def __init__(
-        self, definition: dict[str, Any], _type_coercion: bool = False
+        self,
+        definition: dict[str, Any],
+        _type_coercion: bool = False,
+        _enable_list_match: bool = True,
     ) -> None:
         """
         If _type_coercion is enabled: header values are coerced to string
         when condition is also a string. It's implemented for compatibility
         with old syntax e.g. {"execute": "!False"} filter vs {"execute": False}
         header value.
+
+        If _enable_list_match is disabled: the deprecated distribution of
+        filter conditions over list header values is turned off and list
+        values are matched as whole values. Used for egress filtering.
         """
         self._type_coercion = _type_coercion
+        self._enable_list_match = _enable_list_match
         self._query_op_context = QueryOpContext(self._match, self._type_coercion)
         self._condition = self._compile(definition)
 
@@ -459,47 +467,35 @@ class Query:
         return self._match(self._condition, entry)
 
     def _match(self, condition: Any, entry: Any) -> bool:
+
         if not isinstance(condition, dict):
-            if isinstance(entry, list):
+            # Filter conditions are distributed over list header values:
+            # a condition is satisfied if any element of the list satisfies
+            # it e.g. filter {"tags": "document"} matches header
+            # {"tags": ["document", "runnable"]}. This legacy behavior is
+            # deprecated and planned for removal in Karton v7.0.0.
+            if self._enable_list_match and isinstance(entry, list):
                 return any(
                     _value_eq(condition, element, self._type_coercion)
                     for element in entry
                 )
             return _value_eq(condition, entry, self._type_coercion)
 
-        # Document conditions are matched against each element of a list
-        # value, per key: each key may be satisfied by a different element
-        # (old-style auto-distribute behaviour, kept for compatibility
-        # with binds written for the pre-6.0 query engine).
-        # Operator conditions like {"$gt": 1} are matched in place, not
-        # distributed. Non-string keys are handled by the loop below.
+        # Document conditions are distributed element-wise as well,
+        # but per key: each key may be satisfied by a different element
+        # of the list. Operator conditions like {"$gt": 1} are matched
+        # in place, not distributed. Non-string keys are handled by the
+        # loop below.
         if (
             isinstance(entry, list)
+            and self._enable_list_match
             and condition
             and not any(
                 not isinstance(selector, str) or selector.startswith("$")
                 for selector in condition
             )
         ):
-            # Flatten nested lists iteratively: the per-element match
-            # below only ever distributes through list layers, so
-            # flattening first is equivalent to the recursive form
-            # and stays safe for arbitrarily deep entries
-            elements: list[Any] = []
-            queue = deque(entry)
-            while queue:
-                element = queue.popleft()
-                if isinstance(element, list):
-                    queue.extend(element)
-                else:
-                    elements.append(element)
-            return all(
-                any(
-                    self._match({selector: subcondition}, element)
-                    for element in elements
-                )
-                for selector, subcondition in condition.items()
-            )
+            return self._match_list_entry(condition, entry)
 
         for selector, subcondition in condition.items():
             if not isinstance(selector, str):
@@ -514,6 +510,30 @@ class Query:
                     return False
         return True
 
+    def _match_list_entry(self, condition: dict[Any, Any], entry: list[Any]) -> bool:
+        """
+        Check if a plain (non-operator) condition matches a list entry.
+
+        Distribution happens per key: each key of the condition may be
+        satisfied by a different element of the (flattened) list.
+        """
+        # Flatten nested lists iteratively: the per-element match
+        # below only ever distributes through list layers, so
+        # flattening first is equivalent to the recursive form
+        # and stays safe for arbitrarily deep entries
+        elements: list[Any] = []
+        queue = deque(entry)
+        while queue:
+            element = queue.popleft()
+            if isinstance(element, list):
+                queue.extend(element)
+            else:
+                elements.append(element)
+        return all(
+            any(self._match({selector: subcondition}, element) for element in elements)
+            for selector, subcondition in condition.items()
+        )
+
     def __repr__(self) -> str:
         return f"<Query({self._condition})>"
 
@@ -527,9 +547,13 @@ def toregex(wildcard: str) -> str | dict[str, str]:
     return wildcard
 
 
-def convert(filters: list[dict[str, Any]]) -> Query:
+def convert(filters: list[dict[str, Any]], _enable_list_match: bool = True) -> Query:
     """Convert filters to the mongo query syntax.
     A special care is taken to handle old-style negative filters correctly
+
+    :param _enable_list_match: if False, turn off the deprecated distribution
+        of filter conditions over list header values. Used for egress
+        filtering.
     """
     # Negative_filters are old-style negative assertions, and behave differently.
     # See issue #246 for the original bug report.
@@ -566,4 +590,5 @@ def convert(filters: list[dict[str, Any]]) -> Query:
             ]
         },
         _type_coercion=True,
+        _enable_list_match=_enable_list_match,
     )

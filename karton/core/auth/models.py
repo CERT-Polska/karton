@@ -80,7 +80,7 @@ class ProduceTaskOperation(Operation):
         if not set(operation.foreign_buckets).issubset(self.foreign_buckets):
             return False
 
-        filters_query = query.convert(self.headers)
+        filters_query = query.convert(self.headers, _enable_list_match=False)
         return all(filters_query.match(headers) for headers in operation.headers)
 
 
