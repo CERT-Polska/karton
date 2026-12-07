@@ -5,7 +5,7 @@ from collections import deque
 from collections.abc import Callable
 from typing import Any, ClassVar, NamedTuple
 
-# Source code derived from https://github.com/kapouille/mongoquery
+# Source code originally based on https://github.com/kapouille/mongoquery
 # Original licenced under "The Unlicense" license.
 
 #: How many consecutive list levels a dotted path may traverse when
