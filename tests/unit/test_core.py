@@ -193,6 +193,21 @@ class TestProducerEgressFilters(unittest.TestCase):
         # Task was not delivered
         self.assertEqual(producer.backend.produced_tasks, [])
 
+    def test_send_task_rejects_list_header_bypass(self):
+        # Egress filters are not distributed over list header values,
+        # so a list containing the filter value doesn't pass the check
+        from karton.core import Producer, Task
+        from karton.core.exceptions import TaskEgressFilterError
+
+        class Restricted(Producer):
+            egress_filters = [{"type": "sample"}]
+
+        producer = self._make_producer(Restricted)
+        with self.assertRaises(TaskEgressFilterError):
+            producer.send_task(Task(headers={"type": ["sample", "config"]}))
+        # Task was not delivered
+        self.assertEqual(producer.backend.produced_tasks, [])
+
     def test_send_task_checks_headers_after_completion(self):
         # The check must see the "origin" header added by send_task
         # and the persistent headers propagated from the current task,

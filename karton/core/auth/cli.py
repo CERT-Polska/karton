@@ -79,10 +79,12 @@ def get_claims_from_karton_class(
             identity=karton_class.identity,
             debug=debug,
         )
+        # Validate the pinned egress filter variants
         query.convert(headers)
         claims.allowed_operations.append(ProduceTaskOperation(headers=headers))
 
     if issubclass(karton_class, (Consumer, AsyncConsumer)):
+        # Validate the bind filters
         query.convert(karton_class.filters)
         claims.allowed_operations.append(ConsumeTaskOperation())
         claims.allowed_operations.append(

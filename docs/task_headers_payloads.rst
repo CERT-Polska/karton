@@ -175,6 +175,52 @@ For some concrete examples, consider these filters:
         ]
 
 
+.. _list-valued-headers:
+
+Deprecated: Matching list-valued headers
+----------------------------------------
+
+Header values are usually plain strings, but nothing prevents a producer
+from setting a list value, e.g. :code:`{"tags": ["document", "runnable"]}`.
+
+For compatibility with services written for older Karton versions, consumer
+filters are matched against **single elements** of a list header value, instead
+of matching the value as a whole. The following filter accepts the task above,
+because the :code:`"document"` filter value matches one of the elements:
+
+.. code-block:: python
+
+    filters = [
+        {"type": "sample", "tags": "document"},
+    ]
+
+For dict conditions, each key of the condition may be satisfied by a different
+element of the list, and nested lists are flattened first:
+
+.. code-block:: python
+
+    filters = [
+        {"type": "sample", "aux": {"kind": "installer", "arch": "x86"}},
+    ]
+    # matches, even though no single element contains both keys
+    headers = {"type": "sample", "aux": [{"kind": "installer"}, {"arch": "x86"}]}
+
+.. deprecated:: 6.1.2
+
+    Matching filter conditions against single elements of list header values
+    is deprecated and will be removed in Karton 7.0.0. From that version,
+    filter values must match the whole header value. If your services rely
+    on this behavior, express the same intent explicitly, e.g. with the
+    :code:`$in` operator, which accepts both plain and list values:
+
+    .. code-block:: python
+
+        filters = [
+            # matches "document" and any list containing it
+            {"tags": {"$in": ["document"]}},
+        ]
+
+
 .. _egress-filters:
 
 Egress filters
@@ -197,7 +243,7 @@ task headers are allowed.
             {"type": "sample", "stage": "unrecognized"}
         ]
 
-``egress_filters`` use exactly the same syntax and matching rules as the consumer ``filters``.
+``egress_filters`` use the same syntax as the consumer ``filters``.
 
 The default value for ``egress_filters`` is ``[{}]``, the catch-all filter.
 

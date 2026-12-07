@@ -74,7 +74,7 @@ class Producer(KartonBase):
         :param task: Task about to be sent
         :raises TaskEgressFilterError: If task headers don't match the filters
         """
-        if not task.matches_filters(self.egress_filters):
+        if not task.matches_filters(self.egress_filters, _egress=True):
             raise TaskEgressFilterError(
                 "Task headers are not allowed by the egress filters "
                 "configured for this service "
