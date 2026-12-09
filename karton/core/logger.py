@@ -77,10 +77,15 @@ class KartonLogHandler(logging.Handler, LogLineFormatterMixin):
         self.channel: str = channel
 
     def emit(self, record: logging.LogRecord) -> None:
-        log_line = self.prepare_log_line(record)
-        log_consumed = self.backend.produce_log(
-            log_line, logger_name=self.channel, level=record.levelname
-        )
-        if self.is_consumer_active and not log_consumed:
-            warnings.warn("There is no active log consumer to receive logged messages.")
-        self.is_consumer_active = log_consumed
+        try:
+            log_line = self.prepare_log_line(record)
+            log_consumed = self.backend.produce_log(
+                log_line, logger_name=self.channel, level=record.levelname
+            )
+            if self.is_consumer_active and not log_consumed:
+                warnings.warn(
+                    "There is no active log consumer to receive logged messages."
+                )
+            self.is_consumer_active = log_consumed
+        except Exception:
+            self.handleError(record)

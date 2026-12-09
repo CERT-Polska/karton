@@ -13,20 +13,26 @@ from .backend import KartonAsyncBackendProtocol
 
 HOSTNAME = platform.node()
 
-type QueuedRecord = tuple[dict[str, Any], str] | None
+type QueuedRecord = tuple[dict[str, Any], logging.LogRecord] | None
 
 
 async def async_log_consumer(
     queue: asyncio.Queue[QueuedRecord],
     backend: KartonAsyncBackendProtocol,
     channel: str,
+    handler: "KartonAsyncLogHandler",
 ) -> None:
     while True:
         item = await queue.get()
         if not item:
             break
-        log_line, levelname = item
-        await backend.produce_log(log_line, logger_name=channel, level=levelname)
+        log_line, record = item
+        try:
+            await backend.produce_log(
+                log_line, logger_name=channel, level=record.levelname
+            )
+        except Exception:
+            handler.handleError(record)
 
 
 class KartonAsyncLogHandler(logging.Handler, LogLineFormatterMixin):
@@ -42,14 +48,17 @@ class KartonAsyncLogHandler(logging.Handler, LogLineFormatterMixin):
         self._channel = channel
 
     def emit(self, record: logging.LogRecord) -> None:
-        log_line = self.prepare_log_line(record)
-        self._queue.put_nowait((log_line, record.levelname))
+        try:
+            log_line = self.prepare_log_line(record)
+            self._queue.put_nowait((log_line, record))
+        except Exception:
+            self.handleError(record)
 
     def start_consuming(self):
         if self._consumer is not None:
             raise RuntimeError("Consumer already started")
         self._consumer = asyncio.create_task(
-            async_log_consumer(self._queue, self._backend, self._channel)
+            async_log_consumer(self._queue, self._backend, self._channel, self)
         )
 
     async def stop_consuming(self):
