@@ -112,6 +112,7 @@ A good example is Karton System:
  [system]        task_dispatched_timeout           Timeout for tasks that are stuck in DISPATCHED state (e.g. Producer crashed during upload of resources) (default: 24 hours)
  [system]        task_started_timeout              Timeout for tasks that are stuck in STARTED state (e.g. non-graceful crash of Consumer during task processing) (default: 24 hours)
  [system]        task_crashed_timeout              Timeout for removal of crashed tasks (default: 3 days)
+ [system]        finished_root_tasks_report_timeout  Time after which a root task tree without running tasks gets reported as ready for removal in the karton.root-tasks-removal-ready hash, for consumers that archive or remove finished task trees (default: 30 days, 0 disables the reporting)
  [system]        enable_gc                         Enable garbage collection. GC can be turned off if you want to scale up routing using several Karton System instances (default: on)
  [system]        enable_router                     Enable task routing. Routing can be turned off if you want to use dedicated Karton System instance for GC (default: on)
  [system]        crash_started_tasks_on_timeout    Enable crashing started tasks when task_started_timeout is reached instead of deleting them (introduced in v5.6.0)

@@ -5,6 +5,8 @@ from karton.core import query
 from karton.core.__version__ import __version__
 from karton.core.backend import KartonBind, KartonMetrics
 from karton.core.backend.direct import (
+    KARTON_FINISHED_ROOT_TASKS_HSET,
+    KARTON_ROOT_TASKS_REMOVAL_READY_HSET,
     KARTON_TASKS_QUEUE,
     KartonBackend,
 )
@@ -30,6 +32,7 @@ class SystemService(KartonServiceBase):
     TASK_STARTED_TIMEOUT = 24 * 3600
     TASK_CRASHED_TIMEOUT = 3 * 24 * 3600
     TASK_TRACKING_TTL = 30 * 24 * 3600
+    FINISHED_ROOT_TASKS_REPORT_TIMEOUT = 30 * 24 * 3600
 
     def __init__(self, config: Config | None) -> None:
         super().__init__(config=config)
@@ -42,6 +45,11 @@ class SystemService(KartonServiceBase):
         )
         self.task_crashed_timeout = self.config.getint(
             "system", "task_crashed_timeout", self.TASK_CRASHED_TIMEOUT
+        )
+        self.finished_root_tasks_report_timeout = self.config.getint(
+            "system",
+            "finished_root_tasks_report_timeout",
+            self.FINISHED_ROOT_TASKS_REPORT_TIMEOUT,
         )
         self.enable_gc = self.config.getboolean("system", "enable_gc", True)
         self.enable_router = self.config.getboolean("system", "enable_router", True)
@@ -67,6 +75,7 @@ class SystemService(KartonServiceBase):
             " task_dispatched_timeout:\t%s\n"
             " task_started_timeout:\t%s\n"
             " task_crashed_timeout:\t%s\n"
+            " finished_root_tasks_report_timeout:\t%s\n"
             " enable_gc:\t%s\n"
             " enable_router:\t%s\n"
             " enable_null_version_deletion:\t%s\n"
@@ -77,6 +86,7 @@ class SystemService(KartonServiceBase):
             self.task_dispatched_timeout,
             self.task_started_timeout,
             self.task_crashed_timeout,
+            self.finished_root_tasks_report_timeout,
             self.enable_gc,
             self.enable_router,
             self.enable_null_version_deletion,
@@ -220,9 +230,40 @@ class SystemService(KartonServiceBase):
                 KartonMetrics.TASK_CRASHED, to_increment
             )
 
+        # TODO: the snapshot this pass is based on can be stale - a task tree restarted
+        # while the snapshot was being taken gets reported as finished while it is
+        # processing again, and the consumer may already be deleting it. A truly airtight
+        # check would require an atomic report-with-revalidation (a script executed by Redis).
         for finished_root_task in root_tasks.difference(running_root_tasks):
-            # TODO: Notification needed
             self.log.debug("GC: Finished root task %s", finished_root_task)
+            self.backend.redis.hsetnx(
+                KARTON_FINISHED_ROOT_TASKS_HSET, finished_root_task, int(time.time())
+            )
+
+        if self.finished_root_tasks_report_timeout > 0:
+            current_unix_time = int(time.time())
+            for root_task_uid, finished_at in self.backend.redis.hgetall(
+                KARTON_FINISHED_ROOT_TASKS_HSET
+            ).items():
+                finished_at = int(finished_at)
+                if (
+                    current_unix_time
+                    > finished_at + self.finished_root_tasks_report_timeout
+                ):
+                    self.log.info(
+                        "GC: Root task %s finished %d seconds ago, ready for removal",
+                        root_task_uid,
+                        current_unix_time - finished_at,
+                    )
+                    # HSET first, HDEL second: if we get interrupted in between, the next
+                    # GC pass converges (the entry is present in both hashes and gets
+                    # promoted again). The other order could lose the entry forever.
+                    self.backend.redis.hset(
+                        KARTON_ROOT_TASKS_REMOVAL_READY_HSET, root_task_uid, finished_at
+                    )
+                    self.backend.redis.hdel(
+                        KARTON_FINISHED_ROOT_TASKS_HSET, root_task_uid
+                    )
 
         self.log.debug("GC: gc_collect_tasks ended")
 
@@ -348,6 +389,11 @@ class SystemService(KartonServiceBase):
             "--task-crashed-timeout", help="Timeout for tasks in Crashed state"
         )
         parser.add_argument(
+            "--finished-root-tasks-report-timeout",
+            help="Timeout after which a root task tree without running tasks gets reported as "
+            "ready for removal (0 disables the reporting)",
+        )
+        parser.add_argument(
             "--crash-started-task-on-timeout",
             action="store_const",
             dest="crash_started_tasks",
@@ -369,6 +415,7 @@ class SystemService(KartonServiceBase):
                     "task_dispatched_timeout": args.task_dispatched_timeout,
                     "task_started_timeout": args.task_started_timeout,
                     "task_crashed_timeout": args.task_crashed_timeout,
+                    "finished_root_tasks_report_timeout": args.finished_root_tasks_report_timeout,
                 }
             }
         )
