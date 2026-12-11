@@ -305,9 +305,26 @@ class Task:
         )
         return new_task
 
-    def matches_filters(self, filters: list[dict[str, Any]]) -> bool:
-        """Check if a task matches the given filters"""
-        return query.convert(filters).match(self.headers)
+    def matches_filters(
+        self, filters: list[dict[str, Any]], _egress: bool = False
+    ) -> bool:
+        """
+        Check if a task matches the given filters
+
+        :param filters: Filters to check
+        :param _egress: |
+            Internal flag, may be removed in future versions. If True,
+            the deprecated distribution of filter conditions over list
+            header values is turned off: list values are matched as whole
+            values. Used for egress filtering.
+
+        .. versionchanged:: 6.1.2
+            The deprecated matching of filter conditions against single
+            elements of list header values is turned off for egress
+            filtering (:code:`_egress=True`).
+        """
+        filters_query = query.convert(filters, _enable_list_match=not _egress)
+        return filters_query.match(self.headers)
 
     def set_task_parent(self, parent: "Task"):
         """
