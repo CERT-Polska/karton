@@ -46,6 +46,13 @@ KARTON_BINDS_HSET = "karton.binds"
 KARTON_TASK_NAMESPACE = "karton.task"
 KARTON_OUTPUTS_NAMESPACE = "karton.outputs"
 KARTON_SERVICES_NAMESPACE = "karton.services"
+# two new HSETs:
+# 1. "finished" for root tasks for which all the sub-tasks are finished
+# 2. after root task is "finished" for X seconds, it should be moved to "ready for removal" 
+# Important: Consumers are expected to drain
+# entries from both hashes for task trees they processed. I think otherwise that's a slow leak
+KARTON_FINISHED_ROOT_TASKS_HSET = "karton.finished-root-tasks"
+KARTON_ROOT_TASKS_REMOVAL_READY_HSET = "karton.root-tasks-removal-ready"
 
 logger = logging.getLogger(__name__)
 
