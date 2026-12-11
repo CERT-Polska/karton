@@ -1,3 +1,4 @@
+import math
 import os
 import unittest
 from unittest.mock import mock_open, patch
@@ -109,6 +110,30 @@ class TestTaskLargeNumber(unittest.TestCase):
         )
         task = Task.unserialize(task.serialize())
         self.assertTrue(task.payload["n"] == huge_n)
+
+
+class TestTaskUnserialize(unittest.TestCase):
+    def test_bytes_input(self):
+        task = Task(headers={"type": "test"}, payload={"text": "zażółć"})
+        unserialized = Task.unserialize(task.serialize().encode("utf8"))
+        self.assertEqual(unserialized.uid, task.uid)
+        self.assertEqual(unserialized.headers, task.headers)
+        self.assertEqual(unserialized.payload, task.payload)
+
+    def test_non_strict_json_fallback(self):
+        # Python json emits values that are not accepted by strict JSON parsers
+        task = Task(
+            headers={},
+            payload={"inf": float("inf"), "nan": float("nan"), "surrogate": "\ud800"},
+        )
+        unserialized = Task.unserialize(task.serialize())
+        self.assertEqual(unserialized.payload["inf"], float("inf"))
+        self.assertTrue(math.isnan(unserialized.payload["nan"]))
+        self.assertEqual(unserialized.payload["surrogate"], "\ud800")
+
+    def test_malformed_json(self):
+        with self.assertRaises(ValueError):
+            Task.unserialize('{"headers": {}')
 
 
 class TestProducerEgressFilters(unittest.TestCase):

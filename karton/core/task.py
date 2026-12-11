@@ -12,7 +12,7 @@ from typing import (
     TypedDict,
 )
 
-import orjson
+import msgspec
 
 from . import query
 from .resource import ResourceBase, ResourceData
@@ -526,10 +526,11 @@ class Task:
             data = data.decode("utf8")
 
         try:
-            task_data = orjson.loads(data)
-        except orjson.JSONDecodeError:
-            # Fallback, in case orjson raises exception during loading
-            # This may happen for large numbers (too large for float)
+            task_data = msgspec.json.decode(data)
+        except msgspec.DecodeError:
+            # Fallback, in case msgspec raises exception during loading
+            # This may happen for values outside of strict JSON that are
+            # emitted by Python json (NaN, Infinity, lone surrogates)
             task_data = json.loads(data)
         return Task.from_dict(
             task_data,
