@@ -574,10 +574,7 @@ class KartonAsyncBackend(KartonBackendBase, KartonAsyncBackendProtocol):
         :param task: Task to be restarted
         :return: Restarted task object
         """
-        # Revalidate against the registry: task trees are sealed once finished, so a
-        # task can be restarted only while it still exists as CRASHED. The caller may
-        # hold a stale handle - GC could have removed the task (and sealed its tree)
-        # in the meantime.
+        # Revalidate, as GC could have removed the tree in the meantime.
         current = await self.get_task(task.uid)
         if current is None or current.status != TaskState.CRASHED:
             raise TaskRestartError(

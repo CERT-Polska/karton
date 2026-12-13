@@ -462,13 +462,6 @@ class KartonBackendProtocol(Protocol):
         """
         Get the last-activity timestamps of all task trees (analyses).
 
-        Entries are refreshed by karton-system's GC for as long as the tree is
-        unfinished, so the age of a stale entry is the time since the tree was last
-        seen unfinished. Missing entry = tree never seen unfinished. See
-        :ref:`tracking-analysis-completion`.
-
-        .. versionadded:: 6.2.0
-
         :return: Dictionary mapping root task uid to unix timestamp
         """
 
@@ -487,9 +480,8 @@ class KartonBackendProtocol(Protocol):
         A new task is created with a new UID. The original task is marked
         as finished.
 
-        Raises TaskRestartError if the task is no longer in the registry in
-        the CRASHED state: task trees are sealed once finished - a task may
-        only be restarted while its crashed debris still exists.
+        Raises TaskRestartError if the task is no longer in the registry,
+        or is not CRASHED.
 
         :param task: Task to be restarted
         :return: The restarted (new) task object

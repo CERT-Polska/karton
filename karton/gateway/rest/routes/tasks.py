@@ -61,9 +61,6 @@ async def restart_task(uid: str) -> RestartedTask:
     try:
         new_task = await gateway_backend.restart_task(task)
     except TaskRestartError as err:
-        # The backend revalidates the task against the registry (restartability is
-        # defined there); any refusal - gone, not crashed, sealed tree - is this API's
-        # "task can't be restarted" case.
         raise HTTPException(status_code=409, detail=str(err)) from err
     return RestartedTask(uid=new_task.uid)
 

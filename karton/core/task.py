@@ -312,12 +312,7 @@ class Task:
     def is_pending(self) -> bool:
         """
         Whether the task still requires work: it neither finished nor crashed.
-        KartonAnalysis.is_done (karton.core.inspect) is defined in terms of this.
-
-        Terminal states are never left - restart_task doesn't flip a task back
-        to pending, it forks a new task into the tree. A tree containing crashed
-        tasks is not finished either: crashed debris is restartable, so a tree
-        can only become finished once GC has removed its crashed tasks.
+        KartonAnalysis.is_done is defined in terms of this.
         """
         return self.status not in (TaskState.FINISHED, TaskState.CRASHED)
 

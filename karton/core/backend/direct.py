@@ -46,21 +46,8 @@ KARTON_BINDS_HSET = "karton.binds"
 KARTON_TASK_NAMESPACE = "karton.task"
 KARTON_OUTPUTS_NAMESPACE = "karton.outputs"
 KARTON_SERVICES_NAMESPACE = "karton.services"
-# Index of root task trees that are not finished, maintained by karton-system's GC:
-# root task uid -> unix time of the last GC pass that saw the tree containing any
-# task that is pending or crashed (crashed tasks are restartable debris, so they
-# keep the tree unfinished until GC removes them - task_crashed_timeout).
-#
-# Consumers (e.g. systems that archive or remove finished analyses) derive "finished"
-# from absence of activity: a tree whose entry is older than finished_root_tasks_report_timeout
-# (config: [system] finished_root_tasks_report_timeout) can be removed. There is nothing
-# to drain - entries are refreshed by the GC for as long as the tree is unfinished, and
-# they are never deleted, so the index is bounded by the number of trees ever created
-# (it grows slowly and indefinitely - ~100 bytes of Redis memory per analysis ever run).
-#
-# A task restarted into a tree whose entry went stale (stale crashed-task handle older
-# than task_crashed_timeout) re-enrolls the tree on the next GC pass, but restart_task
-# refuses such restarts (TaskRestartError), so a sealed tree cannot be revived.
+# Index of root task trees that are not finished, maintained GC
+# Tasks are never deleted, so the index grows by ~100B per analysis ever run
 KARTON_UNFINISHED_ROOT_TASKS_HSET = "karton.unfinished-root-tasks"
 
 logger = logging.getLogger(__name__)
@@ -1198,8 +1185,6 @@ class KartonBackend(KartonBackendBase, KartonBackendProtocol):
     def get_analyses_last_activity(self) -> dict[str, int]:
         """
         Get the last-activity timestamps of all task trees (analyses).
-
-        See :py:meth:`karton.core.backend.KartonBackendProtocol.get_analyses_last_activity`.
         """
         return {
             root_uid: int(last_activity)
