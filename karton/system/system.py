@@ -230,22 +230,12 @@ class SystemService(KartonServiceBase):
                 KartonMetrics.TASK_CRASHED, to_increment
             )
 
-        # Refresh the unfinished-root-tasks index. Entries are never removed and there
-        # is nothing to drain: the index is bounded by the number of trees ever created,
-        # and a consumer derives "ready for removal" from entry age, not from presence.
-        #
-        # The staleness the consumer acts on (finished_root_tasks_report_timeout, days)
-        # dwarfs the staleness of this snapshot (the task listing above takes seconds),
-        # so a task restarted while the listing runs cannot make a consumer remove a
-        # tree that is processing again: the snapshot still contains the tree's crashed
-        # task (or an already-pending task), so the entry gets refreshed regardless.
-        #
-        # Residual race, shared with any design: a producer declaring a task into a
-        # tree whose entry is already stale creates a <=1 GC pass window where the
-        # consumer may act on the stale timestamp before the next pass re-enrolls the
-        # tree. In Artemis this cannot happen (task dispatch requires an in-flight
-        # parent task), and restart_task refuses to revive sealed trees
-        # (TaskRestartError).
+        # While a root task tree is unfinished (has any pending or crashed task), this
+        # pass refreshes its entry here every gc_interval. That lets a consumer infer,
+        # for any root task, since when the tree is FINISHED: as long as the entry gets
+        # periodic updates, the tree is unfinished; the entry's age is the finished time
+        # (accurate to one gc_interval). Entries are never removed, so the age stays
+        # meaningful forever; a missing entry only means "never seen unfinished".
         if unfinished_root_tasks:
             current_unix_time = int(time.time())
             mapping = {root_uid: current_unix_time for root_uid in unfinished_root_tasks}

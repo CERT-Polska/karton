@@ -29,6 +29,16 @@ If everything goes smoothly, the consumer finishes the tasks and sends a similar
 As a part of its housekeeping, ``Karton.System`` removes all ``TaskState.Finished`` tasks immediately and ``TaskState.Crashed`` tasks after a certain grace period to allow for inspection and optional retry.
 
 
+.. _tracking-analysis-completion:
+
+Tracking analysis completion
+----------------------------
+
+Because finished tasks get removed by the GC, "is this analysis done?" cannot be answered by looking at the tasks - an old tree simply has no tasks left. To make completion observable, ``Karton.System``'s GC maintains an activity index: as long as a task tree contains any pending or crashed task (crashed tasks are restartable debris, so they keep the tree unfinished until the GC removes them), its entry in the index gets refreshed on every GC pass, so once the tree is over the entry's age is the time since the analysis was last active. Entries are never removed (slow, unbounded growth: ~100 bytes per analysis ever run); a missing entry means the tree was never seen unfinished.
+
+Consumers that archive or remove finished analyses can derive completion from :py:meth:`karton.core.backend.KartonBackendProtocol.get_analyses_last_activity`: an entry older than the ``finished_root_tasks_report_timeout`` configuration option proves the analysis has been over for at least that long.
+
+
 Task tree (analysis) and task life cycle
 ----------------------------------------
 

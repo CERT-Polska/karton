@@ -55,7 +55,8 @@ KARTON_SERVICES_NAMESPACE = "karton.services"
 # from absence of activity: a tree whose entry is older than finished_root_tasks_report_timeout
 # (config: [system] finished_root_tasks_report_timeout) can be removed. There is nothing
 # to drain - entries are refreshed by the GC for as long as the tree is unfinished, and
-# they are never deleted, so the index is bounded by the number of trees ever created.
+# they are never deleted, so the index is bounded by the number of trees ever created
+# (it grows slowly and indefinitely - ~100 bytes of Redis memory per analysis ever run).
 #
 # A task restarted into a tree whose entry went stale (stale crashed-task handle older
 # than task_crashed_timeout) re-enrolls the tree on the next GC pass, but restart_task
@@ -1193,6 +1194,17 @@ class KartonBackend(KartonBackendBase, KartonBackendProtocol):
             tasks_per_queue[receiver].append(task)
 
         return dict(tasks_per_queue)
+
+    def get_analyses_last_activity(self) -> dict[str, int]:
+        """
+        Get the last-activity timestamps of all task trees (analyses).
+
+        See :py:meth:`karton.core.backend.KartonBackendProtocol.get_analyses_last_activity`.
+        """
+        return {
+            root_uid: int(last_activity)
+            for root_uid, last_activity in self.redis.hgetall(KARTON_UNFINISHED_ROOT_TASKS_HSET).items()
+        }
 
     def cancel_task(self, task: Task) -> None:
         self.set_task_status(task, TaskState.FINISHED)

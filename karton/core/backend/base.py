@@ -458,6 +458,20 @@ class KartonBackendProtocol(Protocol):
         :return: Dictionary mapping receiver queue identity to list of tasks
         """
 
+    def get_analyses_last_activity(self) -> dict[str, int]:
+        """
+        Get the last-activity timestamps of all task trees (analyses).
+
+        Entries are refreshed by karton-system's GC for as long as the tree is
+        unfinished, so the age of a stale entry is the time since the tree was last
+        seen unfinished. Missing entry = tree never seen unfinished. See
+        :ref:`tracking-analysis-completion`.
+
+        .. versionadded:: 6.2.0
+
+        :return: Dictionary mapping root task uid to unix timestamp
+        """
+
     def get_task(self, task_uid: str) -> Task | None:
         """
         Get task object with given identifier.

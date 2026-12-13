@@ -644,6 +644,11 @@ class KartonGatewayBackend(KartonGatewayBackendBase, KartonBackendProtocol):
             for receiver, tasks in view.queues.items()
         }
 
+    def get_analyses_last_activity(self) -> dict[str, int]:
+        # The activity index is maintained by karton-system's GC in Redis, and the
+        # gateway exposes no endpoint reading it.
+        raise NotImplementedError("get_analyses_last_activity requires the direct backend")
+
     def get_task(self, task_uid: str) -> Task | None:
         response = self._http_client.get(f"/tasks/{task_uid}")
         if response.status_code == 404:
