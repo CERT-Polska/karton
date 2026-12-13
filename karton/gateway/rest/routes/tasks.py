@@ -1,5 +1,6 @@
 from fastapi import Depends, HTTPException, Response
 
+from karton.core.exceptions import TaskRestartError
 from karton.core.task import Task, TaskState
 from karton.gateway.backend import gateway_backend
 from karton.gateway.config import gateway_config
@@ -55,11 +56,15 @@ async def get_task_details(uid: str) -> TaskView:
 @rest_api_router.post("/tasks/{uid}/restart", dependencies=[Depends(CanRestartTask)])
 async def restart_task(uid: str) -> RestartedTask:
     task = await gateway_backend.get_task(uid)
-    if task is None or task.status == TaskState.FINISHED:
-        raise HTTPException(status_code=404, detail="Task doesn't exist or is finished")
-    if task.status != TaskState.CRASHED:
-        raise HTTPException(status_code=409, detail="Task is not in CRASHED state")
-    new_task = await gateway_backend.restart_task(task)
+    if task is None:
+        raise HTTPException(status_code=404, detail="Task doesn't exist")
+    try:
+        new_task = await gateway_backend.restart_task(task)
+    except TaskRestartError as err:
+        # The backend revalidates the task against the registry (restartability is
+        # defined there); any refusal - gone, not crashed, sealed tree - is this API's
+        # "task can't be restarted" case.
+        raise HTTPException(status_code=409, detail=str(err)) from err
     return RestartedTask(uid=new_task.uid)
 
 

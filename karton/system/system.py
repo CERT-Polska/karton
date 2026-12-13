@@ -5,9 +5,8 @@ from karton.core import query
 from karton.core.__version__ import __version__
 from karton.core.backend import KartonBind, KartonMetrics
 from karton.core.backend.direct import (
-    KARTON_FINISHED_ROOT_TASKS_HSET,
-    KARTON_ROOT_TASKS_REMOVAL_READY_HSET,
     KARTON_TASKS_QUEUE,
+    KARTON_UNFINISHED_ROOT_TASKS_HSET,
     KartonBackend,
 )
 from karton.core.base import KartonServiceBase
@@ -121,8 +120,7 @@ class SystemService(KartonServiceBase):
     def gc_collect_tasks(self) -> None:
         self.log.debug("GC: gc_collect_tasks started")
         # Collects finished tasks
-        root_tasks = set()
-        running_root_tasks = set()
+        unfinished_root_tasks = set()
         unrouted_task_uids = self.backend.get_task_ids_from_queue(KARTON_TASKS_QUEUE)
 
         current_time = time.time()
@@ -141,7 +139,6 @@ class SystemService(KartonServiceBase):
                 self.backend.delete_consumer_queues(identity)
 
         for task in self.backend.iter_all_tasks(parse_resources=False):
-            root_tasks.add(task.root_uid)
             if task.receiver in queues_to_clear:
                 to_delete.append(task)
                 self.log.info(
@@ -204,7 +201,10 @@ class SystemService(KartonServiceBase):
                     task.headers.get("receiver", "<unknown>"),
                 )
             else:
-                running_root_tasks.add(task.root_uid)
+                # Pending tasks, and crashed tasks within task_crashed_timeout, keep
+                # the tree in the unfinished index. A crashed task is restartable,
+                # so keep the tree "unfinished"
+                unfinished_root_tasks.add(task.root_uid)
 
         if to_delete:
             to_increment = [
@@ -230,40 +230,26 @@ class SystemService(KartonServiceBase):
                 KartonMetrics.TASK_CRASHED, to_increment
             )
 
-        # TODO: the snapshot this pass is based on can be stale - a task tree restarted
-        # while the snapshot was being taken gets reported as finished while it is
-        # processing again, and the consumer may already be deleting it. A truly airtight
-        # check would require an atomic report-with-revalidation (a script executed by Redis).
-        for finished_root_task in root_tasks.difference(running_root_tasks):
-            self.log.debug("GC: Finished root task %s", finished_root_task)
-            self.backend.redis.hsetnx(
-                KARTON_FINISHED_ROOT_TASKS_HSET, finished_root_task, int(time.time())
-            )
-
-        if self.finished_root_tasks_report_timeout > 0:
+        # Refresh the unfinished-root-tasks index. Entries are never removed and there
+        # is nothing to drain: the index is bounded by the number of trees ever created,
+        # and a consumer derives "ready for removal" from entry age, not from presence.
+        #
+        # The staleness the consumer acts on (finished_root_tasks_report_timeout, days)
+        # dwarfs the staleness of this snapshot (the task listing above takes seconds),
+        # so a task restarted while the listing runs cannot make a consumer remove a
+        # tree that is processing again: the snapshot still contains the tree's crashed
+        # task (or an already-pending task), so the entry gets refreshed regardless.
+        #
+        # Residual race, shared with any design: a producer declaring a task into a
+        # tree whose entry is already stale creates a <=1 GC pass window where the
+        # consumer may act on the stale timestamp before the next pass re-enrolls the
+        # tree. In Artemis this cannot happen (task dispatch requires an in-flight
+        # parent task), and restart_task refuses to revive sealed trees
+        # (TaskRestartError).
+        if unfinished_root_tasks:
             current_unix_time = int(time.time())
-            for root_task_uid, finished_at in self.backend.redis.hgetall(
-                KARTON_FINISHED_ROOT_TASKS_HSET
-            ).items():
-                finished_at = int(finished_at)
-                if (
-                    current_unix_time
-                    > finished_at + self.finished_root_tasks_report_timeout
-                ):
-                    self.log.info(
-                        "GC: Root task %s finished %d seconds ago, ready for removal",
-                        root_task_uid,
-                        current_unix_time - finished_at,
-                    )
-                    # HSET first, HDEL second: if we get interrupted in between, the next
-                    # GC pass converges (the entry is present in both hashes and gets
-                    # promoted again). The other order could lose the entry forever.
-                    self.backend.redis.hset(
-                        KARTON_ROOT_TASKS_REMOVAL_READY_HSET, root_task_uid, finished_at
-                    )
-                    self.backend.redis.hdel(
-                        KARTON_FINISHED_ROOT_TASKS_HSET, root_task_uid
-                    )
+            mapping = {root_uid: current_unix_time for root_uid in unfinished_root_tasks}
+            self.backend.redis.hset(KARTON_UNFINISHED_ROOT_TASKS_HSET, mapping=mapping)
 
         self.log.debug("GC: gc_collect_tasks ended")
 
@@ -390,8 +376,9 @@ class SystemService(KartonServiceBase):
         )
         parser.add_argument(
             "--finished-root-tasks-report-timeout",
-            help="Timeout after which a root task tree without running tasks gets reported as "
-            "ready for removal (0 disables the reporting)",
+            help="Time after which a root task tree whose karton.unfinished-root-tasks "
+            "entry hasn't been refreshed can be considered finished by consumers "
+            "(0 disables the index maintenance)",
         )
         parser.add_argument(
             "--crash-started-task-on-timeout",

@@ -32,7 +32,7 @@ async def _build_queues() -> dict[str, QueueView]:
             continue
         if task.status == TaskState.CRASHED:
             crashed_uids[receiver].append((task.last_update, task.uid))
-        elif task.status not in (TaskState.FINISHED, TaskState.CRASHED):
+        elif task.is_pending():
             pending_uids[receiver].append((task.last_update, task.uid))
 
     queues: dict[str, QueueView] = {}
@@ -75,7 +75,7 @@ async def _get_queue_tasks_by_status(identity: str, status: str) -> list[Task]:
             if task.status == TaskState.CRASHED:
                 tasks.append(task)
         elif status == "pending":
-            if task.status not in (TaskState.FINISHED, TaskState.CRASHED):
+            if task.is_pending():
                 tasks.append(task)
     return tasks
 

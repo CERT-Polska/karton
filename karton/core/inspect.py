@@ -42,11 +42,7 @@ class KartonQueue:
 
     @staticmethod
     def _filter_pending_tasks(tasks: list[Task]) -> list[Task]:
-        return [
-            task
-            for task in tasks
-            if task.status not in (TaskState.FINISHED, TaskState.CRASHED)
-        ]
+        return [task for task in tasks if task.is_pending()]
 
     @staticmethod
     def _filter_crashed_tasks(tasks: list[Task]) -> list[Task]:
@@ -116,11 +112,7 @@ class KartonAnalysis:
     @property
     def pending_tasks(self) -> list[Task]:
         """Get analysis pending tasks"""
-        return [
-            task
-            for task in self.tasks
-            if task.status not in (TaskState.FINISHED, TaskState.CRASHED)
-        ]
+        return [task for task in self.tasks if task.is_pending()]
 
     @property
     def pending_queues(self) -> dict[str, "KartonQueue"]:

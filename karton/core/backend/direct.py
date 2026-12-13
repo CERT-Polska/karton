@@ -23,7 +23,7 @@ from redis import AuthenticationError, Redis
 from redis.client import Pipeline
 
 from karton.core.config import Config
-from karton.core.exceptions import BindExpiredError
+from karton.core.exceptions import BindExpiredError, TaskRestartError
 from karton.core.resource import LocalResource, RemoteResource, ResourceData
 from karton.core.task import Task, TaskPriority, TaskState
 from karton.core.utils import chunks, chunks_iter
@@ -46,13 +46,21 @@ KARTON_BINDS_HSET = "karton.binds"
 KARTON_TASK_NAMESPACE = "karton.task"
 KARTON_OUTPUTS_NAMESPACE = "karton.outputs"
 KARTON_SERVICES_NAMESPACE = "karton.services"
-# two new HSETs:
-# 1. "finished" for root tasks for which all the sub-tasks are finished
-# 2. after root task is "finished" for X seconds, it should be moved to "ready for removal" 
-# Important: Consumers are expected to drain
-# entries from both hashes for task trees they processed. I think otherwise that's a slow leak
-KARTON_FINISHED_ROOT_TASKS_HSET = "karton.finished-root-tasks"
-KARTON_ROOT_TASKS_REMOVAL_READY_HSET = "karton.root-tasks-removal-ready"
+# Index of root task trees that are not finished, maintained by karton-system's GC:
+# root task uid -> unix time of the last GC pass that saw the tree containing any
+# task that is pending or crashed (crashed tasks are restartable debris, so they
+# keep the tree unfinished until GC removes them - task_crashed_timeout).
+#
+# Consumers (e.g. systems that archive or remove finished analyses) derive "finished"
+# from absence of activity: a tree whose entry is older than finished_root_tasks_report_timeout
+# (config: [system] finished_root_tasks_report_timeout) can be removed. There is nothing
+# to drain - entries are refreshed by the GC for as long as the tree is unfinished, and
+# they are never deleted, so the index is bounded by the number of trees ever created.
+#
+# A task restarted into a tree whose entry went stale (stale crashed-task handle older
+# than task_crashed_timeout) re-enrolls the tree on the next GC pass, but restart_task
+# refuses such restarts (TaskRestartError), so a sealed tree cannot be revived.
+KARTON_UNFINISHED_ROOT_TASKS_HSET = "karton.unfinished-root-tasks"
 
 logger = logging.getLogger(__name__)
 
@@ -848,15 +856,26 @@ class KartonBackend(KartonBackendBase, KartonBackendProtocol):
         :param task: Task to be restarted
         :return: Restarted task object
         """
-        new_task = task.fork_task()
+        # Revalidate against the registry: task trees are sealed once finished, so a
+        # task can be restarted only while it still exists as CRASHED. The caller may
+        # hold a stale handle - GC could have removed the task (and sealed its tree)
+        # in the meantime.
+        current = self.get_task(task.uid)
+        if current is None or current.status != TaskState.CRASHED:
+            raise TaskRestartError(
+                f"Task {task.uid} is not restartable: it's no longer in the registry "
+                "in CRASHED state"
+            )
+
+        new_task = current.fork_task()
         # Preserve orig_uid to point at unrouted task
-        new_task.orig_uid = task.orig_uid
+        new_task.orig_uid = current.orig_uid
         new_task.status = TaskState.SPAWNED
 
         p = self.make_pipeline(transaction=True)
         self.register_task(new_task, pipe=p)
         self.produce_routed_task(new_task.headers["receiver"], new_task, pipe=p)
-        self.set_task_status(task, status=TaskState.FINISHED, pipe=p)
+        self.set_task_status(current, status=TaskState.FINISHED, pipe=p)
         p.execute()
         return new_task
 
@@ -1195,7 +1214,12 @@ class KartonBackend(KartonBackendBase, KartonBackendProtocol):
                 continue
             if task.status != TaskState.CRASHED:
                 continue
-            new_task = self.restart_task(task)
+            try:
+                new_task = self.restart_task(task)
+            except TaskRestartError:
+                # The task got removed by GC in the meantime - its tree is sealed,
+                # nothing to restart.
+                continue
             restarted.append((task.uid, new_task.uid))
         return restarted
 

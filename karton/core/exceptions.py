@@ -20,3 +20,12 @@ class TaskEgressFilterError(Exception):
 
 class HeartbeatExpiredError(Exception):
     pass
+
+
+class TaskRestartError(Exception):
+    """
+    The task can no longer be restarted: it's gone from the registry or left
+    the CRASHED state (task trees are sealed once finished - a task may only
+    be restarted while its crashed debris still exists).
+    """
+

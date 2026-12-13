@@ -11,7 +11,7 @@ import httpx2
 from pydantic import TypeAdapter
 
 from karton.core.config import Config
-from karton.core.exceptions import BindExpiredError
+from karton.core.exceptions import BindExpiredError, TaskRestartError
 from karton.core.gateway_client import (
     AsyncGatewayClient,
     ClientConnection,
@@ -653,6 +653,15 @@ class KartonGatewayBackend(KartonGatewayBackendBase, KartonBackendProtocol):
 
     def restart_task(self, task: Task) -> Task:
         response = self._http_client.post(f"/tasks/{task.uid}/restart")
+        if response.status_code in (404, 409):
+            # The REST route (karton.gateway.rest.routes.tasks.restart_task) translates
+            # the backend's TaskRestartError (restartability defined in
+            # KartonBackend.restart_task) into 404 (task doesn't exist) / 409 (task
+            # can't be restarted, see detail).
+            raise TaskRestartError(
+                f"Task {task.uid} is not restartable: "
+                + response.json().get("detail", "server refused the restart")
+            )
         response.raise_for_status()
         new_uid = RestartedTask.model_validate_json(response.content).uid
         new_task = self.get_task(new_uid)

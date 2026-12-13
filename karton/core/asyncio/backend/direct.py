@@ -30,7 +30,11 @@ from karton.core.backend.direct import (
     KARTON_TASKS_QUEUE,
     KartonBackendBase,
 )
-from karton.core.exceptions import BindExpiredError, HeartbeatExpiredError
+from karton.core.exceptions import (
+    BindExpiredError,
+    HeartbeatExpiredError,
+    TaskRestartError,
+)
 from karton.core.resource import LocalResource as SyncLocalResource
 from karton.core.task import TaskState
 from karton.core.utils import achunks_iter
@@ -570,9 +574,20 @@ class KartonAsyncBackend(KartonBackendBase, KartonAsyncBackendProtocol):
         :param task: Task to be restarted
         :return: Restarted task object
         """
-        new_task = task.fork_task()
+        # Revalidate against the registry: task trees are sealed once finished, so a
+        # task can be restarted only while it still exists as CRASHED. The caller may
+        # hold a stale handle - GC could have removed the task (and sealed its tree)
+        # in the meantime.
+        current = await self.get_task(task.uid)
+        if current is None or current.status != TaskState.CRASHED:
+            raise TaskRestartError(
+                f"Task {task.uid} is not restartable: it's no longer in the registry "
+                "in CRASHED state"
+            )
+
+        new_task = current.fork_task()
         # Preserve orig_uid to point at unrouted task
-        new_task.orig_uid = task.orig_uid
+        new_task.orig_uid = current.orig_uid
         new_task.status = TaskState.SPAWNED
 
         async with self.redis.pipeline(transaction=True) as pipe:
@@ -580,7 +595,7 @@ class KartonAsyncBackend(KartonBackendBase, KartonAsyncBackendProtocol):
             await self.produce_routed_task(
                 new_task.headers["receiver"], new_task, pipe=pipe
             )
-            await self.set_task_status(task, status=TaskState.FINISHED, pipe=pipe)
+            await self.set_task_status(current, status=TaskState.FINISHED, pipe=pipe)
             await pipe.execute()
         return new_task
 

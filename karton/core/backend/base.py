@@ -473,6 +473,10 @@ class KartonBackendProtocol(Protocol):
         A new task is created with a new UID. The original task is marked
         as finished.
 
+        Raises TaskRestartError if the task is no longer in the registry in
+        the CRASHED state: task trees are sealed once finished - a task may
+        only be restarted while its crashed debris still exists.
+
         :param task: Task to be restarted
         :return: The restarted (new) task object
         """

@@ -309,6 +309,18 @@ class Task:
         """Check if a task matches the given filters"""
         return query.convert(filters).match(self.headers)
 
+    def is_pending(self) -> bool:
+        """
+        Whether the task still requires work: it neither finished nor crashed.
+        KartonAnalysis.is_done (karton.core.inspect) is defined in terms of this.
+
+        Terminal states are never left - restart_task doesn't flip a task back
+        to pending, it forks a new task into the tree. A tree containing crashed
+        tasks is not finished either: crashed debris is restartable, so a tree
+        can only become finished once GC has removed its crashed tasks.
+        """
+        return self.status not in (TaskState.FINISHED, TaskState.CRASHED)
+
     def set_task_parent(self, parent: "Task"):
         """
         Bind existing Task to parent task
