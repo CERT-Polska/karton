@@ -5,6 +5,7 @@ from typing import TYPE_CHECKING, Protocol, cast
 
 from fastapi import WebSocket
 
+from karton.core import query
 from karton.core.asyncio.backend import KartonBind, KartonMetrics
 from karton.core.auth.models import (
     ConsumeLogOperation,
@@ -124,6 +125,11 @@ async def handle_bind_request(
             persistent=request.message.persistent,
         )
     )
+    try:
+        query.convert(request.message.filters)
+    except query.QueryError as exc:
+        raise BadRequestError(f"Invalid bind filters: {exc}")
+
     bind = KartonBind(
         identity=session.service_info.identity,
         info=request.message.info,

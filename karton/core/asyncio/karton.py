@@ -73,7 +73,7 @@ class Producer(KartonAsyncBase):
         :param task: Task object to be sent
         :raises TaskEgressFilterError: If task headers don't match the filters
         """
-        if not task.matches_filters(self.egress_filters):
+        if not task.matches_filters(self.egress_filters, _egress=True):
             raise TaskEgressFilterError(
                 "Task headers are not allowed by the egress filters "
                 f"(task headers: {task.headers}, "

@@ -110,6 +110,25 @@ class TestOperationCovers(unittest.TestCase):
         )
         self.assertFalse(entitlement.covers(ProduceTaskOperation(headers=[{}])))
 
+    def test_produce_task_egress_filters_no_list_distribution(self):
+        # Egress filter entitlements don't distribute over list header
+        # values: requested {"type": ["sample", "config"]} headers must not
+        # be covered by the {"type": "sample"} entitlement
+        entitlement = ProduceTaskOperation(headers=[{"type": "sample"}])
+
+        requested = ProduceTaskOperation(headers=[{"type": ["sample", "config"]}])
+        self.assertFalse(entitlement.covers(requested))
+
+        requested = ProduceTaskOperation(headers=[{"type": ["sample"]}])
+        self.assertFalse(entitlement.covers(requested))
+
+        # Intentional list semantics via explicit operators are covered
+        entitlement = ProduceTaskOperation(
+            headers=[{"type": {"$in": ["sample", "config"]}}]
+        )
+        requested = ProduceTaskOperation(headers=[{"type": ["sample", "config"]}])
+        self.assertTrue(entitlement.covers(requested))
+
     def test_register_bind_requires_same_persistence(self):
         bind = RegisterBindOperation(filters=[{"type": "a"}], persistent=True)
         self.assertTrue(
