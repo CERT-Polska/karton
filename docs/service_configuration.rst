@@ -41,6 +41,7 @@ Common Karton configuration fields are listed below:
  [karton]        persistent                 Karton service queue persistency override
  [karton]        debug                      Karton debug mode for service development
  [karton]        task_timeout               Karton service task execution timeout in seconds. Useful if your service sometimes hangs. Karton will schedule SIGALRM if this value is set.
+ [karton]        print_exception_to_stderr  Print the full exception traceback to stderr when task processing fails (default: False)
  [logging]       level                      Logging level for Karton service logger (default: INFO)
  [logging]       enable_publish             Turns on publishing of service log records to the 'karton.logs' queue (default: on)
  [signaling]     status                     Turns on producing of 'karton.signaling.status' tasks, signalling the task start and finish events by Karton service (default: 0, off)

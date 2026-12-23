@@ -258,3 +258,111 @@ class TestSendTaskUIDConsistency(unittest.TestCase):
         self.assertEqual(produced.parent_uid, consumed.uid)
         self.assertEqual(produced.root_uid, consumed.root_uid)
         self.assertEqual(root_uid_from_task_uid(produced.uid), consumed.root_uid)
+
+
+class TestConsumerPrintExceptionToStderr(unittest.TestCase):
+    def _make_config(self, enabled: bool | None):
+        from karton.core.test import ConfigMock
+
+        config = ConfigMock()
+        if enabled is not None:
+            config.set("karton", "print_exception_to_stderr", enabled)
+        return config
+
+    def _make_consumer(self, enabled: bool | None):
+        from karton.core import Consumer
+        from karton.core.test import BackendMock
+
+        class FailingConsumer(Consumer):
+            filters = [{"type": "sample"}]
+
+            def process(self, task: Task) -> None:
+                raise RuntimeError("boom sync")
+
+        return FailingConsumer(
+            identity="karton.test-consumer",
+            config=self._make_config(enabled),
+            backend=BackendMock(),
+        )
+
+    def test_sync_consumer_default_does_not_print_traceback(self):
+        import io
+        from contextlib import redirect_stderr
+        from unittest.mock import Mock
+
+        from karton.core.task import TaskState
+
+        consumer = self._make_consumer(None)
+        backend_spy = Mock(wraps=consumer.backend)
+        consumer.backend = backend_spy
+        task = Task(headers={"type": "sample"})
+        stderr = io.StringIO()
+        with redirect_stderr(stderr):
+            consumer.internal_process(task)
+
+        self.assertEqual(stderr.getvalue(), "")
+        backend_spy.set_task_status.assert_any_call(task, TaskState.CRASHED)
+        self.assertIsNotNone(task.error)
+
+    def test_sync_consumer_prints_traceback_when_enabled(self):
+        import io
+        from contextlib import redirect_stderr
+        from unittest.mock import Mock
+
+        from karton.core.task import TaskState
+
+        consumer = self._make_consumer(True)
+        backend_spy = Mock(wraps=consumer.backend)
+        consumer.backend = backend_spy
+        task = Task(headers={"type": "sample"})
+        stderr = io.StringIO()
+        with redirect_stderr(stderr):
+            consumer.internal_process(task)
+
+        output = stderr.getvalue()
+        self.assertIn("Traceback (most recent call last):", output)
+        self.assertIn("RuntimeError: boom sync", output)
+        backend_spy.set_task_status.assert_any_call(task, TaskState.CRASHED)
+        self.assertIsNotNone(task.error)
+
+    def test_async_consumer_prints_traceback_only_when_enabled(self):
+        import asyncio
+        import io
+        from contextlib import redirect_stderr
+        from unittest.mock import AsyncMock
+
+        from karton.core.asyncio import Consumer as AsyncConsumer
+        from karton.core.task import TaskState
+
+        class FailingAsyncConsumer(AsyncConsumer):
+            filters = [{"type": "sample"}]
+
+            async def process(self, task: Task) -> None:
+                raise RuntimeError("boom async")
+
+        async def _run(consumer: AsyncConsumer, task: Task) -> None:
+            if consumer.concurrency_semaphore is not None:
+                await consumer.concurrency_semaphore.acquire()
+            await consumer.internal_process(task)
+
+        for enabled, expected in ((None, False), (True, True)):
+            with self.subTest(enabled=enabled):
+                backend = AsyncMock()
+                consumer = FailingAsyncConsumer(
+                    identity="karton.test-async-consumer",
+                    config=self._make_config(enabled),
+                    backend=backend,
+                )
+                task = Task(headers={"type": "sample"})
+                stderr = io.StringIO()
+                with redirect_stderr(stderr):
+                    asyncio.run(_run(consumer, task))
+
+                output = stderr.getvalue()
+                if expected:
+                    self.assertIn("Traceback (most recent call last):", output)
+                    self.assertIn("RuntimeError: boom async", output)
+                else:
+                    self.assertEqual(output, "")
+                self.assertIsNotNone(task.error)
+                backend.set_task_status.assert_any_await(task, TaskState.CRASHED)

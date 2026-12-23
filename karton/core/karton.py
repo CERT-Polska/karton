@@ -166,6 +166,9 @@ class Consumer(KartonServiceBase):
         )
         if self.task_timeout is None:
             self.task_timeout = self.config.getint("karton", "task_timeout")
+        self.print_exception_to_stderr = self.config.getboolean(
+            "karton", "print_exception_to_stderr", False
+        )
 
         self._pre_hooks: list[tuple[str | None, Callable[[Task], None]]] = []
         self._post_hooks: list[
@@ -235,6 +238,9 @@ class Consumer(KartonServiceBase):
         except (Exception, TaskTimeoutError):
             exc_info = sys.exc_info()
             exception_str = traceback.format_exception(*exc_info)
+
+            if self.print_exception_to_stderr:
+                traceback.print_exception(*exc_info, file=sys.stderr)
 
             self.backend.increment_metrics(KartonMetrics.TASK_CRASHED, self.identity)
             self.log.exception("Failed to process task - %s", task.uid)

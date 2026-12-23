@@ -156,6 +156,9 @@ class Consumer(KartonAsyncServiceBase):
         )
         if self.task_timeout is None:
             self.task_timeout = self.config.getint("karton", "task_timeout")
+        self.print_exception_to_stderr = self.config.getboolean(
+            "karton", "print_exception_to_stderr", False
+        )
 
         self.concurrency_limit = self.config.getint(
             "karton", "concurrency_limit", self.concurrency_limit
@@ -199,6 +202,9 @@ class Consumer(KartonAsyncServiceBase):
         except (Exception, TaskTimeoutError, CancelledError):
             exc_info = sys.exc_info()
             exception_str = traceback.format_exception(*exc_info)
+
+            if self.print_exception_to_stderr:
+                traceback.print_exception(*exc_info, file=sys.stderr)
 
             await self.backend.increment_metrics(
                 KartonMetrics.TASK_CRASHED, self.identity
