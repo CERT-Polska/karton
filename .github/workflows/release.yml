@@ -41,8 +41,6 @@ jobs:
             certpl/karton-system:${{ github.event.release.tag_name }}
             certpl/karton-system:latest
           push: true
-          # Flux v1 doesn't support OCI-compliant manifests
-          provenance: false
           platforms: linux/arm64,linux/amd64
       - name: Build and push the image
         uses: docker/build-push-action@v4
@@ -53,6 +51,4 @@ jobs:
             certpl/karton-gateway:${{ github.event.release.tag_name }}
             certpl/karton-gateway:latest
           push: true
-          # Flux v1 doesn't support OCI-compliant manifests
-          provenance: false
           platforms: linux/arm64,linux/amd64
