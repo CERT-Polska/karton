@@ -176,7 +176,7 @@ class ClientSession:
                     if not valid_auth_grants:
                         raise BadCredentialsError(
                             "Client has not provided valid authorization tokens "
-                            "for declared identity"
+                            f"for declared identity {hello_request.message.identity}"
                         )
                 else:
                     valid_auth_grants = []
