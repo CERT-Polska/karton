@@ -11,6 +11,7 @@ from unittest import mock
 
 from .backend import KartonBackend, KartonMetrics
 from .config import Config
+from .karton import Karton
 from .resource import LocalResource, RemoteResource, ResourceBase
 from .task import Task, TaskState
 
@@ -138,7 +139,7 @@ class KartonTestCase(unittest.TestCase):
             ])
     """
 
-    karton_class = None
+    karton_class: type[Karton] | None = None
     config = None
     kwargs = None
 
