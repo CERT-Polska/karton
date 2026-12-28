@@ -19,6 +19,7 @@ from karton.core.auth.models import (
 from karton.core.auth.verifier import decode_auth_token
 from karton.core.backend.base import make_debug_identity
 from karton.core.gateway_protocol import (
+    IDLE_CLOSE_REASON,
     HelloRequest,
     HelloRequestMessage,
     HelloResponse,
@@ -237,7 +238,7 @@ class ClientSession:
                         "Connection was idle for %d seconds. Closing.",
                         IDLE_TIMEOUT,
                     )
-                    await close_websocket(websocket, reason="Connection was idle")
+                    await close_websocket(websocket, reason=IDLE_CLOSE_REASON)
                     break
 
             with shutdown_latch:
