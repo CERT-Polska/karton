@@ -12,9 +12,11 @@ from typing import (
 
 from websockets.asyncio.client import ClientConnection, connect
 from websockets.exceptions import ConnectionClosed
+from websockets.frames import CloseCode
 from websockets.protocol import CLOSED
 
 from karton.core.gateway_protocol import (
+    IDLE_CLOSE_REASON,
     ErrorResponse,
     RequestType,
     Response,
@@ -52,6 +54,21 @@ def make_gateway_error(error_response: ErrorResponse) -> GatewayError:
     return GatewayError(
         message=error_response.message.error_message,
         code=error_response.message.code,
+    )
+
+
+def is_idle_close(exc: BaseException) -> bool:
+    """
+    Checks if connection was closed by the gateway because it was idle.
+
+    Gateway does it only while waiting for the next request, so if we got
+    this instead of a response: our request was not processed.
+    """
+    return (
+        isinstance(exc, ConnectionClosed)
+        and exc.rcvd is not None
+        and exc.rcvd.code == CloseCode.NORMAL_CLOSURE
+        and exc.rcvd.reason == IDLE_CLOSE_REASON
     )
 
 
@@ -323,7 +340,13 @@ class AsyncGatewayClient:
                 ) as e:
                     # Ensure connection is closed
                     await connection.close()
-                    if not isinstance(e, GatewayShutdownError) and request_sent:
+                    if (
+                        request_sent
+                        and not isinstance(e, GatewayShutdownError)
+                        # Request crossed with the idle close on the wire, so
+                        # it was not processed and can be safely repeated
+                        and not is_idle_close(e)
+                    ):
                         # If request was successfully sent and we got
                         # ConnectionError/TimeoutError during waiting
                         # for an answer, we can't safely repeat it

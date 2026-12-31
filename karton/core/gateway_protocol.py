@@ -10,6 +10,12 @@ from karton.core.task import TaskPriority, TaskState
 # https://github.com/pydantic/pydantic/issues/9731
 EmptyDict = dict
 
+# WebSocket close reason used (with code 1000) when gateway closes an idle connection.
+# Client relies on it to recognize requests that are safe to retry: gateway closes
+# with this reason only while waiting for the next request, never while processing one.
+# Changing this value breaks retries in already released clients.
+IDLE_CLOSE_REASON = "Connection was idle"
+
 
 class ErrorResponseMessage(BaseModel):
     code: str
