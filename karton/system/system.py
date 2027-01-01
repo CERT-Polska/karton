@@ -59,6 +59,7 @@ class SystemService(KartonServiceBase):
         )
 
         self.last_gc_trigger = time.time()
+        self._spawned_missing_since: dict[str, float] = {}
 
     def _log_config(self):
         self.log.info(
@@ -116,8 +117,12 @@ class SystemService(KartonServiceBase):
         unrouted_task_uids = self.backend.get_task_ids_from_queue(KARTON_TASKS_QUEUE)
 
         current_time = time.time()
+        monotonic_now = time.monotonic()
         to_delete = []
         to_crash = []
+        receiver_queued_uids: dict[str, set[str]] = {}
+        seen_missing_spawned: set[str] = set()
+        timed_out_spawned: set[str] = set()
 
         queues_to_clear = set()
         online_consumers = self.backend.get_online_identities()
@@ -154,6 +159,40 @@ class SystemService(KartonServiceBase):
                     self.task_dispatched_timeout,
                     task.headers.get("origin", "<unknown>"),
                 )
+            elif task.status == TaskState.SPAWNED:
+                receiver = task.receiver
+                if receiver is not None:
+                    queued_uids = receiver_queued_uids.get(receiver)
+                    if queued_uids is None:
+                        queued_uids = set()
+                        for queue_name in self.backend.get_queue_names(receiver):
+                            queued_uids.update(
+                                self.backend.get_task_ids_from_queue(queue_name)
+                            )
+                        receiver_queued_uids[receiver] = queued_uids
+                    in_queue = task.uid in queued_uids
+                else:
+                    in_queue = False
+
+                if in_queue:
+                    running_root_tasks.add(task.root_uid)
+                else:
+                    first_seen = self._spawned_missing_since.setdefault(
+                        task.uid, monotonic_now
+                    )
+                    if monotonic_now > first_seen + self.task_dispatched_timeout:
+                        timed_out_spawned.add(task.uid)
+                        to_delete.append(task)
+                        self.log.error(
+                            "Task %s is in Spawned state and missing from queue "
+                            "more than %d seconds. Killed. (receiver: %s)",
+                            task.uid,
+                            self.task_dispatched_timeout,
+                            task.headers.get("receiver", "<unknown>"),
+                        )
+                    else:
+                        seen_missing_spawned.add(task.uid)
+                        running_root_tasks.add(task.root_uid)
             elif (
                 task.status == TaskState.STARTED
                 and task.last_update is not None
@@ -196,11 +235,21 @@ class SystemService(KartonServiceBase):
             else:
                 running_root_tasks.add(task.root_uid)
 
+        # Retain timed-out entries until delete_tasks succeeds so a transient
+        # failure retries on the next GC cycle instead of resetting the timer.
+        self._spawned_missing_since = {
+            uid: ts
+            for uid, ts in self._spawned_missing_since.items()
+            if uid in seen_missing_spawned or uid in timed_out_spawned
+        }
+
         if to_delete:
             to_increment = [
                 task.headers.get("receiver", "unknown") for task in to_delete
             ]
             self.backend.delete_tasks(to_delete)
+            for uid in timed_out_spawned:
+                self._spawned_missing_since.pop(uid, None)
             self.backend.increment_metrics_list(
                 KartonMetrics.TASK_GARBAGE_COLLECTED, to_increment
             )
